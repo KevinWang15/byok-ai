@@ -29,7 +29,15 @@ test('while streaming, a component whose fence is still open is held back', () =
   const done = 'Text\n\n```component:stat-card\n{"title":"A"}\n```\n\nMore'
   assert.deepEqual(splitOpenComponent(done), { shown: done, pending: null }, 'closed: shown whole')
   assert.deepEqual(splitOpenComponent('Text\n\n```component:stat-card\n{"tit'), { shown: 'Text', pending: 'stat-card' })
-  assert.deepEqual(splitOpenComponent('Text\n\n```component:stat-card'), { shown: 'Text', pending: 'stat-card' }, 'just the opening line')
+  assert.deepEqual(splitOpenComponent('Text\n\n```component:stat-card\n'), { shown: 'Text', pending: 'stat-card' }, 'just the opening line')
+  // The opening line as it arrives: held back, its name not known until the line ends.
+  for (const partial of ['`', '``', '```', '```comp', '```component:', '```component:stat-c', '```component:stat-card', '  ~~~component']) {
+    assert.deepEqual(splitOpenComponent(`Text\n\n${partial}`), { shown: 'Text', pending: null }, partial)
+  }
+  // Not a component: shown as it comes.
+  assert.deepEqual(splitOpenComponent('Text\n\n```ts'), { shown: 'Text\n\n```ts', pending: null }, 'a code block')
+  assert.deepEqual(splitOpenComponent('Text\n\n`code` and'), { shown: 'Text\n\n`code` and', pending: null }, 'inline code')
+  assert.deepEqual(splitOpenComponent('Text\n\n```ts\n```'), { shown: 'Text\n\n```ts\n```', pending: null }, 'a closing fence, in a code block')
   const code = 'Text\n\n```ts\nconst a = 1'
   assert.deepEqual(splitOpenComponent(code), { shown: code, pending: null }, 'an open code block is ordinary text')
   const inCode = '````md\n```component:stat-card\n{}\n```\n'

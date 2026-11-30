@@ -70,14 +70,35 @@ ${entries.join('\n\n')}`
 
 const fence = (name: string, props: unknown) => '```component:' + name + '\n' + JSON.stringify(props) + '\n```'
 
+const COMPONENT_INFO = 'component:'
+
+/**
+ * Whether a line still being written could turn out to open a component's fence: the start of a
+ * fence (`` `` ``, then `` ``` ``), or a fence whose info string, not yet whole, is or may become
+ * `component:<name>`. Until the line ends, what it opens isn't known.
+ */
+function couldOpenComponent(line: string) {
+  const start = /^ {0,3}(`+|~+)(.*)$/.exec(line)
+  if (!start) return false
+  const [, marker, info] = start
+  if (marker.length < 3) return info === ''
+  const name = info.trimStart()
+  return COMPONENT_INFO.startsWith(name) || name.startsWith(COMPONENT_INFO)
+}
+
 /**
  * Splits text being streamed before a component fence that is still open, so a half-written
- * component isn't rendered: `shown` is the text before it, `pending` the component's name.
+ * component isn't rendered: `shown` is the text before it, `pending` the component's name. A last
+ * line that may yet open one is held back too, its name unknown (`pending` null) until the line
+ * ends: shown as it arrives, `` ```comp `` would be a code block for a moment.
  */
 export function splitOpenComponent(markdown: string): { shown: string; pending: string | null } {
   let open: { at: number; marker: string; name: string | null } | null = null
   let at = 0
-  for (const line of markdown.split('\n')) {
+  const lines = markdown.split('\n')
+  for (const [index, line] of lines.entries()) {
+    // The last line has no newline after it yet (it is empty when the text ends with one).
+    if (!open && index === lines.length - 1 && couldOpenComponent(line)) return { shown: markdown.slice(0, at).trimEnd(), pending: null }
     const fenceLine = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (fenceLine) {
       const [, marker, info] = fenceLine
