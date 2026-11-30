@@ -1,8 +1,9 @@
-import { useId } from 'react'
+import { useId, type ReactNode } from 'react'
 import { Button, DialogTitle, Disclosure, DisclosureButton, DisclosurePanel } from '@headlessui/react'
 import { ComposerPrimitive, MessagePrimitive, ThreadPrimitive, groupPartByType, type ToolCallMessagePartProps } from '@assistant-ui/react'
 import {
-  AskAIAddFromPage, AskAIAddImage, AskAIBranchPicker, AskAIChat, AskAIComposerElements, AskAIComposerImages, AskAIHistory, AskAIMessageActions, AskAIMessageContent,
+  AskAIAddFromPage, AskAIAddImage, AskAIBranchPicker, AskAIChat, AskAIComposerElements, AskAIComposerImages, AskAICopy, AskAIEdit, AskAIHistory, AskAIMessageActions, AskAIMessageContent,
+  AskAINextVersion, AskAIPreviousVersion, AskAIRegenerate, AskAIVersionCount,
   AskAIMessageElements, AskAIMessageImages, usePanelLayout,
   AskAIPanel, AskAITrigger, MarkdownText, useAskAI, type ResizeEdge,
 } from '../byok'
@@ -15,19 +16,21 @@ import { DemoProviderSetup } from './DemoProviderSetup'
 function IconButton({ label, icon, disabled, onClick }: { label: string; icon: DemoIconName; disabled?: boolean; onClick: () => void }) {
   return <Button className="chat-icon-button" title={label} aria-label={label} disabled={disabled} onClick={onClick}><Icon name={icon} /></Button>
 }
-// Under a message: its versions, where there are several, and its actions.
-function MessageFooter() {
+// Under a message: its versions, where there are several, and its actions (`children`).
+function MessageFooter({ children }: { children: ReactNode }) {
   return <div className="chat-message-footer">
-    <AskAIBranchPicker className="chat-branch-picker" previous={<Icon name="chevronLeft" />} next={<Icon name="chevron" />} />
-    <AskAIMessageActions className="chat-message-actions"
-      copy={<><Icon name="copy" /><span>Copy</span></>} copied={<><Icon name="check" /><span>Copied</span></>}
-      regenerate={<><Icon name="regenerate" /><span>Regenerate</span></>} edit={<><Icon name="edit" /><span>Edit</span></>} />
+    <AskAIBranchPicker className="chat-branch-picker">
+      <AskAIPreviousVersion><Icon name="chevronLeft" /></AskAIPreviousVersion>
+      <AskAIVersionCount />
+      <AskAINextVersion><Icon name="chevron" /></AskAINextVersion>
+    </AskAIBranchPicker>
+    <AskAIMessageActions className="chat-message-actions">{children}</AskAIMessageActions>
   </div>
 }
 function DemoUserMessage() {
   return <MessagePrimitive.Root data-byok="message" data-role="user" className="chat-user-message">
     <span className="chat-message-label">You</span><AskAIMessageImages /><AskAIMessageElements /><div className="chat-user-bubble"><AskAIMessageContent /></div>
-    <MessageFooter />
+    <MessageFooter><AskAIEdit><Icon name="edit" /><span>Edit</span></AskAIEdit></MessageFooter>
   </MessagePrimitive.Root>
 }
 // A user message being edited: in place of its bubble, a box with its text, images and page elements.
@@ -91,7 +94,10 @@ function DemoAssistantMessage() {
           default: return null
         }
       }}</MessagePrimitive.GroupedParts>
-      <MessageFooter />
+      <MessageFooter>
+        <AskAICopy copied={<><Icon name="check" /><span>Copied</span></>}><Icon name="copy" /><span>Copy</span></AskAICopy>
+        <AskAIRegenerate><Icon name="regenerate" /><span>Regenerate</span></AskAIRegenerate>
+      </MessageFooter>
     </div>
   </MessagePrimitive.Root>
 }

@@ -107,7 +107,7 @@ test('an answer can be copied and regenerated, and the regenerated one is kept',
   await expect(page.getByText('Question', { exact: true })).toHaveCount(1)
 })
 
-test('the latest answer always shows its actions; earlier ones while hovered, in the same place', async ({ page }) => {
+test('the latest answer always shows its actions; earlier ones while hovered or focused, in the same place', async ({ page }) => {
   await seed(page, { activeConversationId: 'c', conversations: [conversation('c', 'First question', [
     text('u1', 'user', 'First question'), text('a1', 'assistant', 'First answer. '.repeat(30)),
     text('u2', 'user', 'Second question'), text('a2', 'assistant', 'Second answer.'),
@@ -117,8 +117,11 @@ test('the latest answer always shows its actions; earlier ones while hovered, in
   const answers = page.locator('[data-byok="message"][data-role="assistant"]')
   const earlier = answers.first()
   const actions = earlier.locator('[data-byok="message-actions"]')
-  await expect(answers.last().locator('[data-byok="message-actions"]')).toBeVisible()
-  await expect(actions).toBeHidden()
+  await expect(answers.last().locator('[data-byok="message-actions"]')).not.toHaveAttribute('data-hidden')
+  // Out of sight: transparent, and not taking the pointer.
+  await expect(actions).toHaveAttribute('data-hidden')
+  await expect(actions).toHaveCSS('opacity', '0')
+  await expect(actions).toHaveCSS('pointer-events', 'none')
   // Where the message sits in the scrolled list, and the list's size.
   const layout = () => earlier.evaluate(el => {
     const list = el.closest('[data-byok="messages"]')!
@@ -127,11 +130,16 @@ test('the latest answer always shows its actions; earlier ones while hovered, in
   })
   const before = await layout()
   await earlier.hover()
-  await expect(actions).toBeVisible()
+  await expect(actions).not.toHaveAttribute('data-hidden')
   expect(await layout()).toEqual(before)
   await page.mouse.move(2, 2)
-  await expect(actions).toBeHidden()
+  await expect(actions).toHaveAttribute('data-hidden')
   expect(await layout()).toEqual(before)
+  // A keyboard reaches them, and they show while they have focus.
+  await actions.getByRole('button', { name: 'Copy' }).focus()
+  await expect(actions).not.toHaveAttribute('data-hidden')
+  await page.keyboard.press('Shift+Tab')
+  await expect(actions).toHaveAttribute('data-hidden')
 })
 
 test('Headless UI manages dialog focus, Escape, and outside-click dismissal', async ({ page }) => {

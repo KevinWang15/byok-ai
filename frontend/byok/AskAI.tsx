@@ -1,4 +1,4 @@
-import { useContext, useEffect, useId, useState, type ComponentProps, type ComponentPropsWithoutRef, type ReactNode } from 'react'
+import { useContext, useEffect, useId, useState, type ComponentProps, type ComponentPropsWithoutRef, type CSSProperties, type ReactNode } from 'react'
 import { ActionBarPrimitive, AttachmentPrimitive, ThreadPrimitive, ComposerPrimitive, MessagePrimitive, useAui, useAuiState, type ToolCallMessagePartComponent } from '@assistant-ui/react'
 import { Button, Dialog, DialogPanel, DialogTitle, Disclosure, DisclosureButton, DisclosurePanel, Field, Fieldset, Input, Label, Legend } from '@headlessui/react'
 import { AskAIProvider } from './AskAIProvider'
@@ -29,49 +29,100 @@ export function AskAIMessageContent() {
   }} />
 }
 /**
- * Unstyled actions for the enclosing message. An assistant message's: copy its text and
- * regenerate it, which adds another version of it. A user message's: edit it, which sends the
- * edited message as another version of it and answers that. Hidden while a response runs; on
- * earlier messages only while hovered or focused. Regenerate and edit are disabled without a
- * provider. `copy`, `copied`, `regenerate` and `edit` replace the buttons' contents (`text.copy`…),
- * such as with icons; their accessible names stay the text's. Hidden actions keep
- * their place (`visibility: hidden`, `data-hidden`), so hovering a message never changes the
- * conversation's height or shows and hides its scrollbar.
+ * The enclosing message's actions, unstyled: by default an answer's `AskAICopy` and
+ * `AskAIRegenerate`, and a user message's `AskAIEdit`; `children` replaces them, to give each
+ * button its own contents and props (icons with a `title`, say). Native div props go to the bar.
+ * Hidden while a response runs. On earlier messages, out of sight until the message is hovered or
+ * the actions have focus: transparent and not taking the pointer, but still in the tab order, so a
+ * keyboard reaches them. Hidden actions keep their place (`data-hidden`), so hovering a message
+ * never changes the conversation's height or shows and hides its scrollbar.
  */
-export function AskAIMessageActions({ copy, copied, regenerate, edit, style, ...props }:
-  Omit<ComponentPropsWithoutRef<typeof ActionBarPrimitive.Root>, 'children'> & { copy?: ReactNode; copied?: ReactNode; regenerate?: ReactNode; edit?: ReactNode }) {
-  const { connection, text } = useAskAI()
+export function AskAIMessageActions({ children, style, onFocus, onBlur, ...props }: ComponentPropsWithoutRef<typeof ActionBarPrimitive.Root>) {
   const role = useAuiState(state => state.message.role)
-  const isCopied = useAuiState(state => state.message.isCopied)
-  const hidden = useAuiState(state => state.thread.isRunning || (!state.message.isLast && !state.message.isHovering))
+  const running = useAuiState(state => state.thread.isRunning)
+  const earlier = useAuiState(state => !state.message.isLast && !state.message.isHovering)
+  const [focused, setFocused] = useState(false)
+  const hidden = running || (earlier && !focused)
+  // While a response runs they don't apply; otherwise they wait out of sight, a Tab away.
+  const hiding: CSSProperties = running ? { visibility: 'hidden' } : hidden ? { opacity: 0, pointerEvents: 'none' } : {}
   return <ActionBarPrimitive.Root data-byok="message-actions" data-hidden={hidden || undefined} {...props}
-    style={hidden ? { ...style, visibility: 'hidden' } : style}>
-    {role === 'user' ? <ActionBarPrimitive.Edit data-byok="message-edit" aria-label={text.edit} disabled={!connection}>{edit ?? text.edit}</ActionBarPrimitive.Edit> : <>
-      <ActionBarPrimitive.Copy data-byok="message-copy" aria-label={isCopied ? text.copied : text.copy}>{isCopied ? copied ?? text.copied : copy ?? text.copy}</ActionBarPrimitive.Copy>
-      <ActionBarPrimitive.Reload data-byok="message-regenerate" aria-label={text.regenerate} disabled={!connection}>{regenerate ?? text.regenerate}</ActionBarPrimitive.Reload>
-    </>}
+    style={{ ...style, ...hiding }}
+    onFocus={event => { onFocus?.(event); setFocused(true) }}
+    onBlur={event => { onBlur?.(event); if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false) }}>
+    {children ?? (role === 'user' ? <AskAIEdit /> : <><AskAICopy /><AskAIRegenerate /></>)}
   </ActionBarPrimitive.Root>
 }
 /**
- * The versions of the enclosing message, where a regenerated answer or an edited message added
- * another: previous and next buttons around "2 / 5". Showing one shows its branch, the
- * conversation that follows it. Renders nothing for a message with one version. `previous` and
- * `next` replace the buttons' contents (`text.previous`, `text.next`); their accessible names stay
- * `text.previousVersion` and `text.nextVersion`.
+ * Edits the enclosing user message: sending the edit adds another version of the message, and
+ * answers that. Disabled without a provider. Native button props pass through; `children`
+ * replaces its contents (`text.edit`), and its accessible name stays `text.edit` unless an
+ * `aria-label` is given. Use inside `AskAIMessageActions`.
  */
-export function AskAIBranchPicker({ previous, next, ...props }: Omit<ComponentPropsWithoutRef<'div'>, 'children'> & { previous?: ReactNode; next?: ReactNode }) {
+export function AskAIEdit({ children, ...props }: ComponentPropsWithoutRef<typeof ActionBarPrimitive.Edit>) {
+  const { connection, text } = useAskAI()
+  return <ActionBarPrimitive.Edit data-byok="message-edit" aria-label={text.edit} disabled={!connection} {...props}>{children ?? text.edit}</ActionBarPrimitive.Edit>
+}
+/**
+ * Copies the enclosing answer's text, and says so for a moment (`data-copied`): `copied` is its
+ * contents then (`text.copied`). Otherwise as `AskAIEdit`, its words `text.copy`.
+ */
+export function AskAICopy({ children, copied, ...props }: ComponentPropsWithoutRef<typeof ActionBarPrimitive.Copy> & { copied?: ReactNode }) {
+  const { text } = useAskAI()
+  const isCopied = useAuiState(state => state.message.isCopied)
+  return <ActionBarPrimitive.Copy data-byok="message-copy" aria-label={isCopied ? text.copied : text.copy} {...props}>
+    {isCopied ? copied ?? text.copied : children ?? text.copy}
+  </ActionBarPrimitive.Copy>
+}
+/** Regenerates the enclosing answer, which adds another version of it. Otherwise as `AskAIEdit`, its words `text.regenerate`. */
+export function AskAIRegenerate({ children, ...props }: ComponentPropsWithoutRef<typeof ActionBarPrimitive.Reload>) {
+  const { connection, text } = useAskAI()
+  return <ActionBarPrimitive.Reload data-byok="message-regenerate" aria-label={text.regenerate} disabled={!connection} {...props}>{children ?? text.regenerate}</ActionBarPrimitive.Reload>
+}
+/**
+ * The versions of the enclosing message, where a regenerated answer or an edited message added
+ * another: by default `AskAIPreviousVersion`, `AskAIVersionCount` ("2 / 5") and
+ * `AskAINextVersion`; `children` replaces them. Showing a version shows its branch, the
+ * conversation that follows it. Renders nothing for a message with one version. Native div props
+ * go to the group.
+ */
+export function AskAIBranchPicker({ children, ...props }: ComponentPropsWithoutRef<'div'>) {
+  const { text } = useAskAI()
+  const count = useAuiState(state => state.message.branchCount)
+  if (count <= 1) return null
+  return <div data-byok="branch-picker" role="group" aria-label={text.versions} {...props}>
+    {children ?? <><AskAIPreviousVersion /><AskAIVersionCount /><AskAINextVersion /></>}
+  </div>
+}
+// Shows the version before or after the one shown; disabled at the first or the last.
+function VersionButton({ position, children, onClick, ...props }: ComponentPropsWithoutRef<'button'> & { position: 'previous' | 'next' }) {
   const aui = useAui()
   const { text } = useAskAI()
   const number = useAuiState(state => state.message.branchNumber)
   const count = useAuiState(state => state.message.branchCount)
-  if (count <= 1) return null
-  return <div data-byok="branch-picker" role="group" aria-label={text.versions} {...props}>
-    <Button type="button" data-byok="branch-previous" aria-label={text.previousVersion} disabled={number <= 1}
-      onClick={() => aui.message.switchToBranch({ position: 'previous' })}>{previous ?? text.previous}</Button>
-    <span data-byok="branch-count">{number} / {count}</span>
-    <Button type="button" data-byok="branch-next" aria-label={text.nextVersion} disabled={number >= count}
-      onClick={() => aui.message.switchToBranch({ position: 'next' })}>{next ?? text.next}</Button>
-  </div>
+  const previous = position === 'previous'
+  return <Button type="button" data-byok={previous ? 'branch-previous' : 'branch-next'} aria-label={previous ? text.previousVersion : text.nextVersion}
+    disabled={previous ? number <= 1 : number >= count} {...props}
+    onClick={event => { onClick?.(event); if (!event.defaultPrevented) aui.message.switchToBranch({ position }) }}>
+    {children ?? (previous ? text.previous : text.next)}
+  </Button>
+}
+/**
+ * Shows the enclosing message's previous version. Native button props pass through; `children`
+ * replaces its contents (`text.previous`), and its accessible name stays `text.previousVersion`
+ * unless an `aria-label` is given. Use inside `AskAIBranchPicker`.
+ */
+export function AskAIPreviousVersion(props: ComponentPropsWithoutRef<'button'>) {
+  return <VersionButton position="previous" {...props} />
+}
+/** Shows the enclosing message's next version. As `AskAIPreviousVersion`, its words `text.next` and `text.nextVersion`. */
+export function AskAINextVersion(props: ComponentPropsWithoutRef<'button'>) {
+  return <VersionButton position="next" {...props} />
+}
+/** Which of the enclosing message's versions is shown, of how many: "2 / 5". Native span props pass through. */
+export function AskAIVersionCount(props: Omit<ComponentPropsWithoutRef<'span'>, 'children'>) {
+  const number = useAuiState(state => state.message.branchNumber)
+  const count = useAuiState(state => state.message.branchCount)
+  return <span data-byok="branch-count" {...props}>{number} / {count}</span>
 }
 // An image, with a remove button in a composer (the message box, or a message being edited).
 function ImageThumb({ removable }: { removable: boolean }) {
