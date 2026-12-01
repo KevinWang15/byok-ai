@@ -28,12 +28,12 @@ function connectionOf(providers: ProviderPreset[], saved: StoredConnection | und
 }
 
 type State = Omit<AskAIContextValue, 'runtime' | 'error' | 'images' | 'pageContext' | 'picking' | 'pickFromPage' | 'pageElement'>
-function Runtime({ state, clientTools, files, workspace, images, pageElements, pageReaders, systemPrompt, maxSteps, maxOutputTokens, maxToolCalls, save, onBusy, children }: {
+function Runtime({ state, clientTools, files, workspace, images, pageElements, pageReaders, systemPrompt, maxSteps, maxOutputTokens, maxToolCalls, onAnswer, save, onBusy, children }: {
   state: State; clientTools: ToolSet; files: ConversationFiles; workspace: boolean; images: boolean
   // The elements picked from the page, when page context is on, and the host's readers for their sources.
   pageElements?: PageElementRegistry
   pageReaders: PageReaders
-  systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number
+  systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number; onAnswer?: AskAIProviderProps['onAnswer']
   save: (conversation: Conversation) => void; onBusy: (busy: boolean) => void; children: ReactNode
 }) {
   const [error, setError] = useState<AskAIProblem>()
@@ -44,9 +44,11 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
   // restarts only when the set of names changes.
   const toolsRef = useRef(clientTools)
   useLayoutEffect(() => { toolsRef.current = clientTools })
-  // So are the page's readers: each read uses the latest.
+  // So are the page's readers: each read uses the latest. And the host's onAnswer: each answer calls the latest.
   const readersRef = useRef(pageReaders)
   useLayoutEffect(() => { readersRef.current = pageReaders })
+  const answerRef = useRef(onAnswer)
+  useLayoutEffect(() => { answerRef.current = onAnswer })
   const toolNames = Object.keys(clientTools).join('\n')
   const activeRef = useRef(activeConversation)
   useLayoutEffect(() => { activeRef.current = activeConversation })
@@ -63,6 +65,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
         // Images already in the conversation go to the model even if attaching is now off.
         images: files.images(conversationId),
         pageElements, pageReaders: () => readersRef.current,
+        onAnswer: answerRef.current && (trace => answerRef.current?.({ conversationId, ...trace })),
       }).run(options)
     } }
   // toolNames stands for the tools: their definitions are read through the ref.
@@ -180,7 +183,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
 }
 
 function ProviderState({ providers = defaultProviders, mcpServers = EMPTY_SERVERS, clientTools = NO_TOOLS, workspace = false, images = false, pageContext = false, pageReaders = NO_READERS, systemPrompt: basePrompt = DEFAULT_PROMPT,
-  answerComponents = NO_COMPONENTS, componentInstructions = true, storageKey = DEFAULT_STORAGE_KEY, connectionKey = defaultConnectionKey(storageKey), title = 'Ask AI', text: given, maxSteps = 8, maxOutputTokens, maxToolCalls, children }: AskAIProviderProps) {
+  answerComponents = NO_COMPONENTS, componentInstructions = true, storageKey = DEFAULT_STORAGE_KEY, connectionKey = defaultConnectionKey(storageKey), title = 'Ask AI', text: given, maxSteps = 8, maxOutputTokens, maxToolCalls, onAnswer, children }: AskAIProviderProps) {
   if (connectionKey === storageKey) throw new Error('connectionKey must differ from storageKey.')
   // The model is told about the answer components after the host's own prompt.
   const systemPrompt = useMemo(() => [basePrompt, componentInstructions ? answerComponentInstructions(answerComponents) : '']
@@ -264,7 +267,7 @@ function ProviderState({ providers = defaultProviders, mcpServers = EMPTY_SERVER
     },
   }
   return <Runtime state={state} clientTools={clientTools} files={files} workspace={workspaceOn} images={imagesOn} pageElements={pageElements} pageReaders={pageReaders} systemPrompt={systemPrompt}
-    maxSteps={maxSteps} maxOutputTokens={maxOutputTokens} maxToolCalls={maxToolCalls} save={save} onBusy={setBusy}>
+    maxSteps={maxSteps} maxOutputTokens={maxOutputTokens} maxToolCalls={maxToolCalls} onAnswer={onAnswer} save={save} onBusy={setBusy}>
     {children}
   </Runtime>
 }

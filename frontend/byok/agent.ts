@@ -8,6 +8,7 @@ import { isImageAttachment } from './images'
 import type { ScriptRunner } from './script-runner'
 import { WORKSPACE_ID, workspaceTools } from './workspace-tools'
 import { isPageElementAttachment, PAGE_CONTEXT_ID, pageContextTools, pageElementsIn, pageElementsNote, type PageElementRegistry, type PageReaders } from './page-context'
+import { traceRecorder, type AnswerOutcome, type AnswerTrace } from './trace'
 
 /** Said in place of an image the model can't be given. */
 export const IMAGE_NOTES = {
@@ -80,10 +81,14 @@ export function createBrowserAdapter(options: {
   systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number
   // Called with undefined when a run starts, then with why it stopped short or failed, if it did.
   onError: (problem: AskAIProblem | undefined) => void
+  // Called once the run has ended, however it ended, with what it did (trace.ts). Its errors don't reach the run.
+  onAnswer?: (trace: Omit<AnswerTrace, 'conversationId'>) => void
 }): ChatModelAdapter {
   return {
     async *run({ messages, abortSignal }) {
       options.onError(undefined)
+      const trace = traceRecorder({ provider: options.provider.id, system: options.systemPrompt })
+      let outcome: AnswerOutcome = 'answered'
       const clients: MCPClient[] = []
       const content: ThreadAssistantMessagePart[] = []
       const close = () => { for (const client of clients) void client.close().catch(() => {}) }
@@ -137,10 +142,12 @@ export function createBrowserAdapter(options: {
           images: options.images && { store: options.images, accepted: options.provider.acceptsImages === true },
           pageElements: options.pageElements !== undefined,
         })
+        trace.given(history)
         const finalInstructions = [options.systemPrompt, FINAL_STEP_INSTRUCTION].filter(Boolean).join('\n\n')
         // Streams one run into content; returns how it ended.
         const pump = async function* (result: ReturnType<typeof streamText>) {
           for await (const event of result.fullStream) {
+            trace.record(event)
             // A model that calls tools on the answering step anyway has run out of steps.
             if (event.type === 'error' && ToolChoiceViolationError.isInstance(event.error)) return 'tool-calls'
             if (event.type === 'error') throw event.error
@@ -173,6 +180,7 @@ export function createBrowserAdapter(options: {
             const calls = steps.reduce((total, step) => total + step.toolCalls.length, 0)
             const spent = options.maxToolCalls !== undefined && calls >= options.maxToolCalls
             if (!spent && stepNumber < options.maxSteps - 1) return undefined
+            trace.answerNext()
             return { toolChoice: 'none', instructions: finalInstructions }
           },
           ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
@@ -183,6 +191,7 @@ export function createBrowserAdapter(options: {
         if (finish === 'stop' && !answered()) {
           // Each step's messages hold only that step; the empty last one is left out.
           const done = (await result.steps).slice(0, -1).flatMap(step => step.response.messages)
+          trace.answerNext()
           finish = yield* pump(streamText({
             model, system: finalInstructions, messages: [...history, ...done, { role: 'user', content: FINAL_STEP_INSTRUCTION }],
             tools, toolChoice: 'none', abortSignal, maxRetries: 0, onError: () => {},
@@ -190,19 +199,27 @@ export function createBrowserAdapter(options: {
           }))
         }
         // How the answer ended: 'length' was cut off; 'tool-calls' means the step limit ended the loop.
-        if (finish === 'length') options.onError({ reason: 'length' })
-        else if (finish === 'tool-calls') options.onError({ reason: 'steps' })
-        else if (!answered()) options.onError({ reason: 'empty' })
+        if (finish === 'length') outcome = 'length'
+        else if (finish === 'tool-calls') outcome = 'steps'
+        else if (!answered()) outcome = 'empty'
+        if (outcome !== 'answered') options.onError({ reason: outcome })
       } catch (error) {
         if (!abortSignal.aborted) {
-          // Raw provider errors are neither shown nor attached: some carry request headers or URLs with keys.
-          options.onError(isNetworkFailure(error) ? { reason: 'connectionLost' } : { reason: 'failed', mcp: options.servers.length > 0 })
+          // Raw provider errors are neither shown nor attached (nor traced): some carry request headers or URLs with keys.
+          outcome = isNetworkFailure(error) ? 'connectionLost' : 'failed'
+          options.onError(outcome === 'connectionLost' ? { reason: outcome } : { reason: outcome, mcp: options.servers.length > 0 })
           // eslint-disable-next-line preserve-caught-error
           throw new Error('Provider or MCP request failed.')
         }
       } finally {
         abortSignal.removeEventListener('abort', close)
         await Promise.allSettled(clients.map(client => client.close()))
+        const { onAnswer } = options
+        if (onAnswer) {
+          const ended = trace.finish(abortSignal.aborted ? 'cancelled' : outcome)
+          // After the run, and apart from it: a callback that throws or rejects is the host's to see, not the run's.
+          void Promise.resolve().then(() => onAnswer(ended)).catch((error: unknown) => console.error(error))
+        }
       }
     },
   }

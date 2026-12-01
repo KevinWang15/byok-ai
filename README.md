@@ -76,6 +76,7 @@ assistant.unmount() // when the host removes it
 | `maxSteps` | `8` | Model steps per answer; each step is one model call that may call tools. |
 | `maxOutputTokens` | provider default | Output token limit per step. |
 | `maxToolCalls` | unlimited | Tool calls per answer; after that the model answers without tools. |
+| `onAnswer` | none | Called once each answer has ended, with what it did (`AnswerTrace`), for logging or tracing (see Traces). |
 
 `AskAI` also takes `components` (see Custom UI) and `children`, which replace the whole default UI.
 
@@ -143,6 +144,25 @@ export function Editor() {
 ```
 
 On the last step, or once `maxToolCalls` is spent, tools are disabled and the model is told to answer from what it has. If the model stops without writing an answer, it is asked once more without tools. An unfinished answer is never silent: `error` (shown in the chat) gives the reason: `length` (the output limit), `steps` (all steps used) or `empty` (no answer written). A failed request is `connectionLost`, or `failed`, whose default wording asks to check the key, the model, CORS, and the MCP servers when there are any; raw provider errors are never shown, since some include keys.
+
+## Traces
+
+`onAnswer` is called once each answer has ended, however it ended, with a plain-JSON record of it (`AnswerTrace`), for the host to log, analyze, or turn into spans for a tracing backend (OpenTelemetry, Phoenix, Langfuse):
+
+| Field | Holds |
+| --- | --- |
+| `conversationId` | The conversation the answer is in, to group a conversation's answers (a tracing backend's session) |
+| `provider`, `model` | The provider preset's id, and the model as the provider named it |
+| `system`, `input` | The system prompt, and the messages the model was given (`TraceMessage[]`: the conversation so far, the question last) |
+| `steps` | Each model call in order (`TraceStep`): its text and reasoning, its tool calls with their inputs and outputs or errors and when they ran (`TraceToolCall`), its token usage and finish reason, and whether it had to answer without tools; a step cut short is last, without a finish reason |
+| `outcome` | `answered`; `length`, `steps`, `empty`, `connectionLost` or `failed` (the reasons `error` gives); or `cancelled` |
+| `startedAt`, `endedAt` | Milliseconds since the epoch, as are each step's and tool call's |
+
+```tsx
+<AskAI onAnswer={trace => navigator.sendBeacon('/api/traces', new Blob([JSON.stringify(trace)], { type: 'application/json' }))} />
+```
+
+A trace holds what the conversation holds, tool inputs and outputs included, so it is as private as the conversation: tell users where it goes. It never holds the provider's key, MCP headers, or a provider's raw error (some carry keys), and images and files appear only by their media type. The callback runs after the answer and apart from it: one that throws or rejects is logged and doesn't affect the assistant. Each answer calls the `onAnswer` given last.
 
 ## Workspace
 
@@ -403,7 +423,7 @@ Assistants that pass the same `connectionKey` share one connection: connecting o
 
 ## Security and browser constraints
 
-- API keys are stored in plain text in localStorage. Any script on the same origin can read them; clearing site data removes them. No key is sent to your backend.
+- API keys are stored in plain text in localStorage. Any script on the same origin can read them; clearing site data removes them. No key is sent to your backend, nor put in a trace (`onAnswer`).
 - The provider must accept browser requests (CORS). Providers that don't need a compatible gateway you run.
 - Browsers can't launch stdio MCP servers; expose them over Streamable HTTP.
 - Authenticating users and authorizing tool calls is the MCP server's job. Supply credentials through `headers`.

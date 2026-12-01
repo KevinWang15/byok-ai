@@ -4,6 +4,7 @@ import type { TextMessagePartComponent, ToolCallMessagePartComponent } from '@as
 import type { AnswerComponent } from './answer-components'
 import type { PageReaders } from './page-context'
 import type { AskAIText } from './text'
+import type { AnswerTrace } from './trace'
 
 export type ProviderValues = Record<string, string>
 export interface ProviderFormProps {
@@ -101,6 +102,16 @@ export interface AskAIOptions {
   maxOutputTokens?: number
   /** Tool calls allowed per answer; after that the model answers without tools. Unlimited when omitted. */
   maxToolCalls?: number
+  /**
+   * Called once each answer has ended, however it ended (answered, stopped short, failed or
+   * cancelled), with what it did: what the model was given, each model call with its text, tool
+   * calls and token usage, and when (AnswerTrace), for logging, analytics or tracing. It holds what
+   * the conversation holds, tool inputs and outputs included; never the provider's key or MCP
+   * headers, and images and files only by their media type. It runs after the answer, apart from
+   * it: a callback that throws or rejects doesn't affect the assistant. Pass a new one at any time:
+   * each answer calls the latest.
+   */
+  onAnswer?: (trace: AnswerTrace) => void
 }
 
 export interface AskAIProviderProps extends AskAIOptions { children: ReactNode }
