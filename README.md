@@ -110,12 +110,22 @@ A saved connection is matched to a preset by `id`; if no preset has that id, set
 
 ## Tools
 
-MCP servers are reached over Streamable HTTP. Each `McpServerConfig` has `id` (letters, digits, `_`, `-`), `name`, `url` (relative URLs resolve against the page) and optional `headers`, either a record or an async function called at the start of each answer. Tools are discovered at the start of each answer and named `serverId__toolName`. MCP requests time out after 60 seconds, and Stop cancels them.
+MCP servers are reached over Streamable HTTP. Each `McpServerConfig` has `id` (letters, digits, `_`, `-`), `name`, `url` (relative URLs resolve against the page) and optional `headers`, either a record or a function called at the start of each answer with the connected provider's values (so a server can take the user's own key). Tools are discovered at the start of each answer and named `serverId__toolName`; with `prefixTools: false` they keep the names the server gives (a name another server or a page tool has fails the answer). With `optional: true`, an answer goes on without a server's tools when it can't be reached, instead of failing. MCP requests time out after 60 seconds, and Stop cancels them.
 
 ```tsx
 <AskAI mcpServers={[{
   id: 'account', name: 'Account tools', url: 'https://tools.example.com/mcp',
   headers: async () => ({ Authorization: 'Bearer ' + await getMcpToken() }),
+}]} />
+```
+
+An LLM gateway that also serves MCP tools to whoever holds a key (Bifrost's `/mcp`, say) is a server like any other, with the user's key and the gateway's own tool names: a gateway that adds its tools to model requests by itself doesn't add those the request declares, so the model sees each once, and its calls run in the page.
+
+```tsx
+<AskAI providers={[gateway]} mcpServers={[{
+  id: 'gateway', name: 'Gateway tools', url: 'https://gateway.example.com/mcp',
+  headers: values => ({ Authorization: 'Bearer ' + values.apiKey }),
+  prefixTools: false, optional: true,
 }]} />
 ```
 

@@ -40,6 +40,40 @@ test('browser adapter discovers MCP tools, executes a call, and gives its result
     assert.deepEqual(errors, [undefined])
   } finally { await app.close() }
 })
+test('a server may keep its own tool names, take the provider values for its headers, and be left out when out of reach', async () => {
+  const app = await createApp()
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: url } } })
+  try {
+    const model = new MockLanguageModelV4({ doStream: [
+      stream([{ type: 'tool-call', toolCallId: 'call-1', toolName: 'get_current_time', input: '{"timezone":"UTC"}' },
+        { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage }]),
+      stream([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Done.' }, { type: 'text-end', id: 't' },
+        { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage }]),
+    ] })
+    const given: unknown[] = []
+    const adapter = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => model },
+      values: { apiKey: 'sk-user' },
+      servers: [
+        { id: 'gateway', name: 'Gateway', url: url + '/api/mcp', prefixTools: false, headers: values => { given.push(values); return { 'x-key': String(values.apiKey) } } },
+        { id: 'down', name: 'Down', url: 'http://127.0.0.1:1/mcp', optional: true },
+      ],
+      systemPrompt: 'Help.', maxSteps: 3, onError: () => {} })
+    let last: ChatModelRunResult = {}
+    for await (const part of adapter.run(runOptions()) as AsyncGenerator<ChatModelRunResult>) last = part
+    assert.deepEqual(given, [{ apiKey: 'sk-user' }], 'the headers had the provider values')
+    const offered = model.doStreamCalls[0].tools?.map(t => t.name) ?? []
+    assert.ok(offered.includes('get_current_time') && !offered.some(name => name.includes('__')), 'its own names, unprefixed')
+    assert.ok(last.content?.some(p => p.type === 'tool-call' && p.toolName === 'get_current_time' && p.result !== undefined && !p.isError), 'called by that name')
+    assert.ok(last.content?.some(p => p.type === 'text' && p.text === 'Done.'), 'the answer went on without the server out of reach')
+
+    // Its names may not take another's.
+    const clash = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => model },
+      values: {}, servers: [{ id: 'a', name: 'A', url: url + '/api/mcp', prefixTools: false }, { id: 'b', name: 'B', url: url + '/api/mcp', prefixTools: false }],
+      systemPrompt: '', maxSteps: 1, onError: () => {} })
+    await assert.rejects(async () => { for await (const _ of clash.run(runOptions()) as AsyncGenerator<ChatModelRunResult>) { void _ } }, /Provider or MCP request failed/)
+  } finally { await app.close() }
+})
 test('an answer cut off by the output limit, or out of steps, says so; maxOutputTokens reaches the model', async () => {
   const run = async (finish: 'length' | 'tool-calls', maxSteps: number) => {
     const chunks: LanguageModelV4StreamPart[] = finish === 'length'

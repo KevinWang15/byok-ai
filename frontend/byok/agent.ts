@@ -111,16 +111,23 @@ export function createBrowserAdapter(options: {
           if (!/^[a-zA-Z0-9_-]+$/.test(server.id)) throw new Error('MCP IDs must contain only letters, numbers, underscores or hyphens.')
           if (options.workspace && server.id === WORKSPACE_ID) throw new Error(`The MCP id "${WORKSPACE_ID}" is taken by the workspace tools.`)
           if (options.pageElements && server.id === PAGE_CONTEXT_ID) throw new Error(`The MCP id "${PAGE_CONTEXT_ID}" is taken by the page context tools.`)
-          const client = await createMCPClient({ transport: {
-            type: 'http', url: new URL(server.url, window.location.href).href,
-            fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([abortSignal, AbortSignal.timeout(60_000), ...(init?.signal ? [init.signal] : [])]) }),
-            headers: typeof server.headers === 'function' ? await server.headers() : server.headers,
-          } })
-          clients.push(client)
-          abortSignal.throwIfAborted()
-          const discovered = await client.tools()
+          let discovered: Awaited<ReturnType<MCPClient['tools']>>
+          try {
+            const client = await createMCPClient({ transport: {
+              type: 'http', url: new URL(server.url, window.location.href).href,
+              fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([abortSignal, AbortSignal.timeout(60_000), ...(init?.signal ? [init.signal] : [])]) }),
+              headers: typeof server.headers === 'function' ? await server.headers(options.values) : server.headers,
+            } })
+            clients.push(client)
+            abortSignal.throwIfAborted()
+            discovered = await client.tools()
+          } catch (error) {
+            // An optional server out of reach is left out of this answer, which goes on without it.
+            if (!server.optional || abortSignal.aborted) throw error
+            continue
+          }
           for (const [name, tool] of Object.entries(discovered)) {
-            const key = server.id + '__' + name
+            const key = server.prefixTools === false ? name : server.id + '__' + name
             if (tools[key]) throw new Error('Duplicate MCP tool: ' + key)
             tools[key] = tool
             mcpTools.add(key)

@@ -28,7 +28,25 @@ export interface McpServerConfig {
   id: string
   name: string
   url: string
-  headers?: Record<string, string> | (() => Promise<Record<string, string>>)
+  /**
+   * Sent with each MCP request: a record, or a function called at the start of each answer with
+   * the connected provider's values (the user's key, say, for an LLM gateway that also serves MCP
+   * tools to whoever holds a key).
+   */
+  headers?: Record<string, string> | ((values: ProviderValues) => Record<string, string> | Promise<Record<string, string>>)
+  /**
+   * Whether its tools are named `id__toolName` (the default), so servers can't collide; false
+   * keeps the names the server gives, for one whose names are unique already. An LLM gateway's own
+   * MCP endpoint is one: the gateway may add the same tools to the model's requests itself, and
+   * declared under its own names they aren't added twice (Bifrost skips a tool the request has).
+   * A name another server or a page tool has fails the answer, as any duplicate does.
+   */
+  prefixTools?: boolean
+  /**
+   * Whether an answer goes on without its tools when the server can't be reached or listed
+   * (it is left out of that answer), rather than failing. Default false.
+   */
+  optional?: boolean
 }
 export interface AskAIOptions {
   providers?: ProviderPreset[]
