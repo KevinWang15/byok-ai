@@ -79,13 +79,14 @@ export function createBrowserAdapter(options: {
   // The host's readers for page sources, read when a read starts, so it uses the latest.
   pageReaders?: () => PageReaders
   systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number
-  // Called with undefined when a run starts, then with why it stopped short or failed, if it did.
-  onError: (problem: AskAIProblem | undefined) => void
+  // Called with undefined when a run starts, then with why it stopped short or failed, if it did,
+  // and the id of the answer (assistant message) it is about.
+  onError: (problem: AskAIProblem | undefined, answer?: string) => void
   // Called once the run has ended, however it ended, with what it did (trace.ts). Its errors don't reach the run.
   onAnswer?: (trace: Omit<AnswerTrace, 'conversationId'>) => void
 }): ChatModelAdapter {
   return {
-    async *run({ messages, abortSignal }) {
+    async *run({ messages, abortSignal, unstable_assistantMessageId: answer }) {
       options.onError(undefined)
       const trace = traceRecorder({ provider: options.provider.id, system: options.systemPrompt })
       let outcome: AnswerOutcome = 'answered'
@@ -209,12 +210,12 @@ export function createBrowserAdapter(options: {
         if (finish === 'length') outcome = 'length'
         else if (finish === 'tool-calls') outcome = 'steps'
         else if (!answered()) outcome = 'empty'
-        if (outcome !== 'answered') options.onError({ reason: outcome })
+        if (outcome !== 'answered') options.onError({ reason: outcome }, answer)
       } catch (error) {
         if (!abortSignal.aborted) {
           // Raw provider errors are neither shown nor attached (nor traced): some carry request headers or URLs with keys.
           outcome = isNetworkFailure(error) ? 'connectionLost' : 'failed'
-          options.onError(outcome === 'connectionLost' ? { reason: outcome } : { reason: outcome, mcp: options.servers.length > 0 })
+          options.onError(outcome === 'connectionLost' ? { reason: outcome } : { reason: outcome, mcp: options.servers.length > 0 }, answer)
           // eslint-disable-next-line preserve-caught-error
           throw new Error('Provider or MCP request failed.')
         }

@@ -7,6 +7,7 @@ import { MarkdownText } from './Markdown'
 import { AskAIHistory } from './AskAIHistory'
 import { MessageRenderingContext } from './rendering-context'
 import { useAskAIImage } from './useAskAIImage'
+import { useAskAIMessageProblem } from './useAskAIMessageProblem'
 import { AskAIAddFromPage, AskAIComposerElements, AskAIMessageElements } from './PageElements'
 import type { AskAIChatProps, AskAIProps, ProviderPreset, ProviderValues } from './types'
 import type { Workspace, WorkspaceFile } from './conversation-files'
@@ -228,9 +229,18 @@ export function AskAIMessages(props: ComponentProps<typeof ThreadPrimitive.Viewp
   </ThreadPrimitive.Viewport>
 }
 /** What went wrong last (`useAskAI().error`), in `text.problem`'s words, as an alert; nothing while all is well. */
-export function AskAIError(props: Omit<ComponentPropsWithoutRef<'p'>, 'children' | 'role'>) {
-  const { error, text } = useAskAI()
-  return error ? <p role="alert" {...props}>{text.problem(error)}</p> : null
+export function AskAIError({ answers = true, ...props }: Omit<ComponentPropsWithoutRef<'p'>, 'children' | 'role'> & {
+  /** Whether to show an answer's problem too; false leaves it to AskAIMessageError, in that answer. */
+  answers?: boolean
+}) {
+  const { error, errorAnswer, text } = useAskAI()
+  return error && (answers || errorAnswer === undefined) ? <p role="alert" {...props}>{text.problem(error)}</p> : null
+}
+/** Inside a message: its answer's problem (useAskAIMessageProblem), in `text.problem`'s words, as an alert; nothing otherwise. */
+export function AskAIMessageError(props: Omit<ComponentPropsWithoutRef<'p'>, 'children' | 'role'>) {
+  const { text } = useAskAI()
+  const problem = useAskAIMessageProblem()
+  return problem ? <p role="alert" {...props}>{text.problem(problem)}</p> : null
 }
 /**
  * Unstyled chat: messages, the error and the composer, in that order, with replaceable message,

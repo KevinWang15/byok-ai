@@ -51,6 +51,8 @@ export interface AskAIContextValue {
   storageError: boolean
   /** Why the last answer stopped short or failed, or why the last image or page element couldn't be added. */
   error: AskAIProblem | undefined
+  /** The answer (assistant message id) `error` is about, when it is an answer's: AskAIMessageError shows it there. */
+  errorAnswer: string | undefined
   runtime: AssistantRuntime
 }
 export const AskAIContext = createContext<AskAIContextValue | null>(null)

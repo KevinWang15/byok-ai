@@ -1,9 +1,10 @@
 export {
-  AskAI, AskAIWidget, AskAITrigger, AskAIPanel, AskAISetup, AskAIChat, AskAIThread, AskAIMessages, AskAIError, AskAIComposer, AskAIMessageContent, AskAIMessageActions, AskAIEdit, AskAICopy, AskAIRegenerate,
+  AskAI, AskAIWidget, AskAITrigger, AskAIPanel, AskAISetup, AskAIChat, AskAIThread, AskAIMessages, AskAIError, AskAIMessageError, AskAIComposer, AskAIMessageContent, AskAIMessageActions, AskAIEdit, AskAICopy, AskAIRegenerate,
   AskAIBranchPicker, AskAIPreviousVersion, AskAINextVersion, AskAIVersionCount, AskAIEditComposer, AskAIHistory, AskAITools,
   AskAIComposerImages, AskAIMessageImages, AskAIAddImage, AskAIAddFromPage, AskAIComposerElements, AskAIMessageElements,
 } from './AskAI'
 export { useAskAIImage } from './useAskAIImage'
+export { useAskAIMessageProblem } from './useAskAIMessageProblem'
 export { AskAIProvider } from './AskAIProvider'
 export { useAskAI } from './context'
 export { usePanelLayout } from './usePanelLayout'
@@ -20,7 +21,7 @@ export type { AskAIProblem, AskAIText, ConnectProblem } from './text'
 export type { AnswerOutcome, AnswerTrace, TraceMessage, TracePart, TraceStep, TraceToolCall } from './trace'
 export { WORKSPACE_LIMITS, browserFilesAvailable, memoryConversationFiles } from './conversation-files'
 export type { ConversationFiles, ImageStore, Workspace, WorkspaceFile } from './conversation-files'
-export { defaultConnectionKey, loadConnection, sameConnection, subscribeConnection } from './connection'
+export { defaultConnectionKey, loadConnection, sameConnection, saveConnection, subscribeConnection } from './connection'
 export type { StoredConnection } from './connection'
 export { SCRIPT_LIMITS } from './script'
 export type { ScriptRequest, ScriptResult } from './script'

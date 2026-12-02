@@ -95,10 +95,12 @@ test('an answer cut off by the output limit, or out of steps, says so; maxOutput
   // Silent every time: retried once, then the notice.
   const silent = new MockLanguageModelV4({ doStream: async () => stream([{ type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage }]) })
   const errors: (AskAIProblem | undefined)[] = []
-  const adapter = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => silent },
-    values: {}, servers: [], systemPrompt: '', maxSteps: 2, onError: e => errors.push(e) })
-  for await (const _ of adapter.run(runOptions()) as AsyncGenerator<ChatModelRunResult>) { void _ }
+  const answers: (string | undefined)[] = []
+  const named = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => silent },
+    values: {}, servers: [], systemPrompt: '', maxSteps: 2, onError: (e, answer) => { errors.push(e); answers.push(answer) } })
+  for await (const _ of named.run({ ...runOptions(), unstable_assistantMessageId: 'answer-7' }) as AsyncGenerator<ChatModelRunResult>) { void _ }
   assert.deepEqual(errors.at(-1), { reason: 'empty' })
+  assert.deepEqual(answers, [undefined, 'answer-7'], 'cleared as it starts; the problem names the answer it is about')
   assert.equal(silent.doStreamCalls.length, 2, 'asked once more')
 })
 test('an answer that comes back empty is asked for once more, without tools, with what the tools returned', async () => {

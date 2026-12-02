@@ -39,7 +39,7 @@ The package has three more entries, for code that runs the assistant's parts wit
 | Import | Holds |
 | --- | --- |
 | `@kevinwang15/byok-ai/agent` | The agent loop without React: `createBrowserAdapter`, `answerComponentInstructions`, `memoryConversationFiles` (a workspace kept in memory), the limits and the types. For a job in the page that answers without a chat, a worker, or Node (evaluations, tests). Outside a page, give MCP servers absolute URLs. |
-| `@kevinwang15/byok-ai/connection` | The saved provider connection, to read and follow without loading React or the agent: `loadConnection(key)`, `subscribeConnection(key, listener)`, `sameConnection(a, b)` and `defaultConnectionKey(storageKey)`. |
+| `@kevinwang15/byok-ai/connection` | The saved provider connection, to read, follow and save without loading React or the agent: `loadConnection(key)`, `subscribeConnection(key, listener)`, `saveConnection(key, connection)` (undefined disconnects; assistants with that key follow it, in this tab and others; false if the browser didn't keep it), `sameConnection(a, b)` and `defaultConnectionKey(storageKey)`. |
 | `@kevinwang15/byok-ai/script-engine` | `inProcessScriptRunner`, which runs workspace scripts in the calling thread, for Node, where there are no workers. Pass it as `workspace.run` to `createBrowserAdapter`. The engine is bundled into this entry alone. A run ends at the time limit, but Stop can't end it sooner. |
 
 The main entry also exports the `agent` and `connection` names (not `inProcessScriptRunner`, to keep the engine out of it), and code shared between entries is loaded once: a connection change saved by an assistant reaches `subscribeConnection` from either entry.
@@ -327,7 +327,7 @@ const { t, i18n } = useTranslation()
 <AskAIProvider text={{ locale: i18n.language, placeholder: t('ask.placeholder'), problem: problem => t(`ask.problem.${problem.reason}`, problem) }}>
 ```
 
-What goes wrong is a reason, never a sentence, so a host can word it: `useAskAI().error` is an `AskAIProblem` (`length`, `steps`, `empty`, `connectionLost`, `failed`, `pageElementLimit`, `imageLimit`, `imageTooLarge`, `imageUnreadable`, `attachmentFailed`, with what each needs, such as `limit` or `name`), and `connect()` returns a `ConnectProblem`. `text.problem` and `text.connectProblem` word them for `AskAIError` and `AskAISetup`. A conversation whose first message has no words has an empty `title`; `conversationTitle(conversation, text)` names it.
+What goes wrong is a reason, never a sentence, so a host can word it: `useAskAI().error` is an `AskAIProblem`, and `useAskAI().errorAnswer` the id of the answer it is about, when it is an answer's (`length`, `steps`, `empty`, `connectionLost`, `failed`, `pageElementLimit`, `imageLimit`, `imageTooLarge`, `imageUnreadable`, `attachmentFailed`, with what each needs, such as `limit` or `name`), and `connect()` returns a `ConnectProblem`. `text.problem` and `text.connectProblem` word them for `AskAIError` and `AskAISetup`. A conversation whose first message has no words has an empty `title`; `conversationTitle(conversation, text)` names it.
 
 What the model reads (the default system prompt, tool descriptions, notes about images) stays English: it is an instruction, not interface, and the model answers in the language it is asked in.
 
@@ -367,7 +367,8 @@ export const Page = () => <AskAIProvider storageKey="my-app:help"><Shell /></Ask
 | `AskAIThread` | The chat's frame (assistant-ui's thread root). Takes `components`, like `AskAIChat`, and native div props. |
 | `AskAIMessages` | The messages, or the thread's `Empty` component while there are none. Native div props, `ref` included, go to the scrolling viewport (for your own scrollbar, say). It follows a streaming answer while the reader is at its bottom and stops once they scroll up, by scrolling itself, so give it a bounded height and `overflow-y: auto`; one that just grows with the page has nothing to scroll. |
 | `AskAIComposer` | The default message box: attached images and page elements, the input, attach and add-from-page buttons, Send or Stop. Use your own `ComposerPrimitive.Root` instead if you like. |
-| `AskAIError` | What went wrong last (`useAskAI().error`), in `text.problem`'s words, as an alert; nothing while all is well. |
+| `AskAIError` | What went wrong last (`useAskAI().error`), in `text.problem`'s words, as an alert; nothing while all is well. `answers={false}` leaves an answer's problem to `AskAIMessageError`. |
+| `AskAIMessageError` | Inside a message: why that answer stopped short or failed, in `text.problem`'s words, as an alert; nothing for other messages, or other versions of it. `useAskAIMessageProblem()` gives the `AskAIProblem` itself, to show it your own way. |
 
 A search-style box on a page, with suggested questions and the answers below it, needs no dialog or trigger: `open` only concerns `AskAIPanel`.
 

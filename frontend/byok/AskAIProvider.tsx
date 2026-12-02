@@ -27,7 +27,7 @@ function connectionOf(providers: ProviderPreset[], saved: StoredConnection | und
   return provider && saved ? { provider, values: { ...saved.values } } : undefined
 }
 
-type State = Omit<AskAIContextValue, 'runtime' | 'error' | 'images' | 'pageContext' | 'picking' | 'pickFromPage' | 'pageElement'>
+type State = Omit<AskAIContextValue, 'runtime' | 'error' | 'errorAnswer' | 'images' | 'pageContext' | 'picking' | 'pickFromPage' | 'pageElement'>
 function Runtime({ state, clientTools, files, workspace, images, pageElements, pageReaders, systemPrompt, maxSteps, maxOutputTokens, maxToolCalls, onAnswer, save, onBusy, children }: {
   state: State; clientTools: ToolSet; files: ConversationFiles; workspace: boolean; images: boolean
   // The elements picked from the page, when page context is on, and the host's readers for their sources.
@@ -36,7 +36,9 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
   systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number; onAnswer?: AskAIProviderProps['onAnswer']
   save: (conversation: Conversation) => void; onBusy: (busy: boolean) => void; children: ReactNode
 }) {
-  const [error, setError] = useState<AskAIProblem>()
+  const [problem, setProblem] = useState<{ error: AskAIProblem; answer?: string }>()
+  // A problem of the composer's (attaching, adding from the page) belongs to no answer.
+  const setError = useCallback((error: AskAIProblem | undefined, answer?: string) => setProblem(error && { error, answer }), [])
   const { connection, mcpServers, activeConversation } = state
   // Attaching is offered while connected to a provider whose model takes images.
   const attaching = images && connection?.provider.acceptsImages === true
@@ -89,7 +91,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
   useLayoutEffect(() => { runtimeRef.current = runtime })
   // An image that can't be attached (too many, unreadable) says why, where answers' errors show.
   useEffect(() => runtime.thread.composer.unstable_on('attachmentAddError', event =>
-    setError(event.error instanceof ProblemError ? event.error.problem : { reason: 'attachmentFailed' })), [runtime])
+    setError(event.error instanceof ProblemError ? event.error.problem : { reason: 'attachmentFailed' })), [runtime, setError])
   // Choosing an element of the page for the composer. Opening another conversation cancels it, as
   // it drops what the composer holds.
   const [picking, setPicking] = useState(false)
@@ -114,7 +116,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
       if (pickingRef.current === controller) pickingRef.current = undefined
       setPicking(false)
     })
-  }, [runtime, pageElements])
+  }, [runtime, pageElements, setError])
   const pageElement = useCallback((id: string) => pageElements?.picked(id), [pageElements])
   // Opening a conversation loads it into the thread, every branch and the one shown; saving the
   // open one doesn't. Images not yet sent stay with the conversation they were attached in, which
@@ -178,7 +180,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
     }
   }, [runtime, activeConversation.id, save, onBusy])
   return <AssistantRuntimeProvider runtime={runtime}>
-    <AskAIContext.Provider value={{ ...state, images: attaching, pageContext: pageElements !== undefined, picking, pickFromPage, pageElement, runtime, error }}>{children}</AskAIContext.Provider>
+    <AskAIContext.Provider value={{ ...state, images: attaching, pageContext: pageElements !== undefined, picking, pickFromPage, pageElement, runtime, error: problem?.error, errorAnswer: problem?.answer }}>{children}</AskAIContext.Provider>
   </AssistantRuntimeProvider>
 }
 
