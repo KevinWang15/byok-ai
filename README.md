@@ -69,7 +69,8 @@ assistant.unmount() // when the host removes it
 | `answerComponents` | `[]` | Components the model may place in answers, such as charts (see Answer components). |
 | `componentInstructions` | `true` | Tells the model about `answerComponents`, after `systemPrompt`. |
 | `systemPrompt` | a short built-in prompt | System prompt for every answer. |
-| `storageKey` | `byok-ai:conversations` | localStorage key for conversations and the open one. |
+| `storageKey` | `byok-ai:conversations` | localStorage key for conversations and the open one (ignored for conversations when `conversationStore` is set). |
+| `conversationStore` | localStorage (`storageKey`) | Optional pluggable `ConversationStore` (`{ load, save, delete, setActive? }`, sync or async) for persisting conversations outside localStorage (for example, on a server API). JSON records returned by `load()` are hydrated automatically via `readConversation`. |
 | `connectionKey` | `${storageKey}:connection` | localStorage key for the provider connection. Must differ from `storageKey`. |
 | `title` | `Ask AI` | Dialog title and accessible name. |
 | `text` | English (`defaultText`) | The built-in parts' words, key by key (see Language). |

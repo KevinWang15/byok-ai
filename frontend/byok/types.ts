@@ -3,6 +3,7 @@ import type { LanguageModel, ToolSet } from 'ai'
 import type { TextMessagePartComponent, ToolCallMessagePartComponent } from '@assistant-ui/react'
 import type { AnswerComponent } from './answer-components'
 import type { PageReaders } from './page-context'
+import type { ConversationStore } from './storage'
 import type { AskAIText } from './text'
 import type { AnswerTrace } from './trace'
 
@@ -98,13 +99,18 @@ export interface AskAIOptions {
   /** Adds the answer components' instructions to the system prompt. Default true. */
   componentInstructions?: boolean
   systemPrompt?: string
-  /** Where conversations and the open one are saved. Default `byok-ai:conversations`. */
+  /** Where conversations and the open one are saved in localStorage (ignored for conversations when `conversationStore` is set). Default `byok-ai:conversations`. */
   storageKey?: string
+  /**
+   * Custom backing store for conversations (e.g. a server API), replacing browser `localStorage`
+   * for conversation history while keeping the provider connection under `connectionKey`.
+   */
+  conversationStore?: ConversationStore
   /**
    * Where the provider connection is saved: `${storageKey}:connection` when omitted, and never
    * `storageKey` itself. Assistants with the same key share one connection: connecting or
    * disconnecting in one updates the others, in this tab and in other tabs. Each keeps its own
-   * conversations under its `storageKey`.
+   * conversations under its `storageKey` (or `conversationStore`).
    */
   connectionKey?: string
   /** The assistant's name: the panel's label, and the trigger's. Default "Ask AI". */

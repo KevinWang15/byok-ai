@@ -10,7 +10,7 @@ import { imageAttachmentAdapter, isImageAttachment } from './images'
 import { isPageElementAttachment, PAGE_CONTEXT_LIMITS, PAGE_ELEMENT_TYPE, pageElementRegistry, type PageElementRegistry, type PageReaders } from './page-context'
 import { pickPageElement } from './page-picker'
 import { workerScriptRunner } from './script-runner'
-import { conversationBranch, DEFAULT_STORAGE_KEY, isEmptyConversation, loadConversations, newConversation, saveConversations, type Conversation, type StoredConversations } from './storage'
+import { conversationBranch, DEFAULT_STORAGE_KEY, isEmptyConversation, loadConversations, newConversation, normalizeStoredConversations, saveConversations, type Conversation, type StoredConversations } from './storage'
 import { defaultConnectionKey, loadConnection, sameConnection, saveConnection, subscribeConnection, type StoredConnection } from './connection'
 import type { AskAIProviderProps, McpServerConfig, ProviderPreset, ProviderValues } from './types'
 import { defaultText, ProblemError, type AskAIProblem, type ConnectProblem } from './text'
@@ -27,6 +27,7 @@ function connectionOf(providers: ProviderPreset[], saved: StoredConnection | und
   return provider && saved ? { provider, values: { ...saved.values } } : undefined
 }
 
+type SaveOptions = { settled?: boolean; draftOnly?: boolean }
 type State = Omit<AskAIContextValue, 'runtime' | 'error' | 'errorAnswer' | 'images' | 'pageContext' | 'picking' | 'pickFromPage' | 'pageElement'>
 function Runtime({ state, clientTools, files, workspace, images, pageElements, pageReaders, systemPrompt, maxSteps, maxOutputTokens, maxToolCalls, onAnswer, save, onBusy, children }: {
   state: State; clientTools: ToolSet; files: ConversationFiles; workspace: boolean; images: boolean
@@ -34,7 +35,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
   pageElements?: PageElementRegistry
   pageReaders: PageReaders
   systemPrompt: string; maxSteps: number; maxOutputTokens?: number; maxToolCalls?: number; onAnswer?: AskAIProviderProps['onAnswer']
-  save: (conversation: Conversation) => void; onBusy: (busy: boolean) => void; children: ReactNode
+  save: (conversation: Conversation, options?: SaveOptions) => void; onBusy: (busy: boolean) => void; children: ReactNode
 }) {
   const [problem, setProblem] = useState<{ error: AskAIProblem; answer?: string }>()
   // A problem of the composer's (attaching, adding from the page) belongs to no answer.
@@ -132,7 +133,7 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
     let savedBranch = runtime.thread.getState().messages
     let savedDraft = runtime.thread.composer.getState().text
     let saved = runtime.thread.export().messages.map(item => item.message)
-    const snapshot = () => {
+    const snapshot = (options?: SaveOptions) => {
       const { messages } = runtime.thread.getState()
       const draft = runtime.thread.composer.getState().text
       // Viewing, focusing, and leaving a conversation are not new activity.
@@ -154,24 +155,25 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
         id: activeConversation.id, title, draft,
         messages: tree.messages.map(({ message, parentId }) => ({ message, parentId })), headId: tree.headId ?? null,
         updatedAt: changed ? Date.now() : activeRef.current.updatedAt,
-      })
+      }, options)
     }
     const unsubscribe = runtime.thread.subscribe(() => {
       const { isRunning } = runtime.thread.getState()
       onBusy(isRunning)
       if (isRunning) {
-        if (timer === undefined) timer = setTimeout(() => { timer = undefined; snapshot() }, 300)
-      } else { clearTimeout(timer); timer = undefined; snapshot() }
+        if (timer === undefined) timer = setTimeout(() => { timer = undefined; snapshot({ settled: false }) }, 300)
+      } else { clearTimeout(timer); timer = undefined; snapshot({ settled: true }) }
     })
     let previousDraft = runtime.thread.composer.getState().text
     const unsubscribeDraft = runtime.thread.composer.subscribe(() => {
       const draft = runtime.thread.composer.getState().text
-      if (draft !== previousDraft) { previousDraft = draft; snapshot() }
+      if (draft !== previousDraft) { previousDraft = draft; snapshot({ settled: false, draftOnly: true }) }
     })
-    window.addEventListener('pagehide', snapshot)
+    const onPageHide = () => snapshot({ settled: true })
+    window.addEventListener('pagehide', onPageHide)
     return () => {
       unsubscribe(); unsubscribeDraft(); clearTimeout(timer)
-      window.removeEventListener('pagehide', snapshot)
+      window.removeEventListener('pagehide', onPageHide)
       // Leaving a conversation stops its answer. When the assistant unmounts, assistant-ui may have
       // detached the thread already (which stops the answer) and left a placeholder in its place,
       // on which any action throws: so stop only an answer that is running.
@@ -185,24 +187,77 @@ function Runtime({ state, clientTools, files, workspace, images, pageElements, p
 }
 
 function ProviderState({ providers = defaultProviders, mcpServers = EMPTY_SERVERS, clientTools = NO_TOOLS, workspace = false, images = false, pageContext = false, pageReaders = NO_READERS, systemPrompt: basePrompt = DEFAULT_PROMPT,
-  answerComponents = NO_COMPONENTS, componentInstructions = true, storageKey = DEFAULT_STORAGE_KEY, connectionKey = defaultConnectionKey(storageKey), title = 'Ask AI', text: given, maxSteps = 8, maxOutputTokens, maxToolCalls, onAnswer, children }: AskAIProviderProps) {
+  answerComponents = NO_COMPONENTS, componentInstructions = true, storageKey = DEFAULT_STORAGE_KEY, conversationStore, connectionKey = defaultConnectionKey(storageKey), title = 'Ask AI', text: given, maxSteps = 8, maxOutputTokens, maxToolCalls, onAnswer, children }: AskAIProviderProps) {
   if (connectionKey === storageKey) throw new Error('connectionKey must differ from storageKey.')
   // The model is told about the answer components after the host's own prompt.
   const systemPrompt = useMemo(() => [basePrompt, componentInstructions ? answerComponentInstructions(answerComponents) : '']
     .filter(Boolean).join('\n\n'), [basePrompt, componentInstructions, answerComponents])
   // The saved conversations and which one is open. A new conversation is open but not listed (or
-  // saved) until it holds something.
-  const [initial] = useState(() => loadConversations(storageKey))
+  // saved) until it holds something. When `conversationStore` is provided, conversations load
+  // asynchronously from it instead of localStorage.
+  const [initial] = useState(() => conversationStore ? { data: { conversations: [] }, error: false } : loadConversations(storageKey))
   const [store, setStore] = useState<StoredConversations>(() => ({
     ...initial.data, activeConversationId: initial.data.activeConversationId ?? newConversation().id,
   }))
   const storeRef = useRef(store)
   const [storageError, setStorageError] = useState(initial.error)
+  const persistedIdsRef = useRef(new Set<string>())
+  const draftTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    const timers = draftTimersRef.current
+    return () => {
+      mountedRef.current = false
+      for (const timer of timers.values()) clearTimeout(timer)
+      timers.clear()
+    }
+  }, [])
+  useEffect(() => {
+    if (!conversationStore) return
+    let alive = true
+    Promise.resolve()
+      .then(() => conversationStore.load())
+      .then(raw => {
+        if (!alive) return
+        const { data, error } = normalizeStoredConversations(raw)
+        setStorageError(error)
+        for (const item of data.conversations) persistedIdsRef.current.add(item.id)
+        const current = storeRef.current
+        const localById = new Map(current.conversations.map(item => [item.id, item]))
+        const merged = [...current.conversations]
+        for (const item of data.conversations) {
+          if (!localById.has(item.id)) merged.push(item)
+        }
+        merged.sort((a, b) => b.updatedAt - a.updatedAt)
+        const currentActive = current.conversations.find(c => c.id === current.activeConversationId)
+        const keepCurrentActive = currentActive !== undefined && !isEmptyConversation(currentActive)
+        const loadedActive = data.activeConversationId && merged.some(c => c.id === data.activeConversationId)
+          ? data.activeConversationId
+          : undefined
+        const next: StoredConversations = {
+          conversations: merged,
+          activeConversationId: keepCurrentActive ? current.activeConversationId : (loadedActive ?? current.activeConversationId),
+        }
+        storeRef.current = next
+        setStore(next)
+      })
+      .catch(() => {
+        if (alive) setStorageError(true)
+      })
+    return () => { alive = false }
+  }, [conversationStore])
   const commit = useCallback((next: StoredConversations) => {
     storeRef.current = next
     setStore(next)
-    setStorageError(!saveConversations(storageKey, next))
-  }, [storageKey])
+    if (!conversationStore) setStorageError(!saveConversations(storageKey, next))
+  }, [storageKey, conversationStore])
+  const runStoreWrite = useCallback((write: () => Promise<void> | void) => {
+    Promise.resolve()
+      .then(write)
+      .then(() => { if (mountedRef.current) setStorageError(false) })
+      .catch(() => { if (mountedRef.current) setStorageError(true) })
+  }, [])
   const activeId = store.activeConversationId!
   const blank = useMemo(() => newConversation(activeId), [activeId])
   const activeConversation = store.conversations.find(c => c.id === activeId) ?? blank
@@ -231,12 +286,39 @@ function ProviderState({ providers = defaultProviders, mcpServers = EMPTY_SERVER
   }), [connectionKey, providers])
   const persistConnection = (saved: StoredConnection | undefined) => setStorageError(!saveConnection(connectionKey, saved))
 
-  const save = useCallback((conversation: Conversation) => {
+  const save = useCallback((conversation: Conversation, options?: SaveOptions) => {
     const others = storeRef.current.conversations.filter(c => c.id !== conversation.id)
-    commit({ conversations: isEmptyConversation(conversation) ? others : [conversation, ...others], activeConversationId: conversation.id })
-  }, [commit])
+    const empty = isEmptyConversation(conversation)
+    commit({ conversations: empty ? others : [conversation, ...others], activeConversationId: conversation.id })
+    if (!conversationStore) return
+    const existingTimer = draftTimersRef.current.get(conversation.id)
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer)
+      draftTimersRef.current.delete(conversation.id)
+    }
+    if (empty) {
+      if (persistedIdsRef.current.delete(conversation.id)) {
+        runStoreWrite(() => conversationStore.delete(conversation.id))
+      }
+      return
+    }
+    // Never create server rows for an unsent draft with zero messages.
+    if (conversation.messages.length === 0) return
+    if (options?.settled) {
+      persistedIdsRef.current.add(conversation.id)
+      runStoreWrite(() => conversationStore.save(conversation))
+    } else if (options?.draftOnly) {
+      const timer = setTimeout(() => {
+        draftTimersRef.current.delete(conversation.id)
+        persistedIdsRef.current.add(conversation.id)
+        runStoreWrite(() => conversationStore.save(conversation))
+      }, 800)
+      draftTimersRef.current.set(conversation.id, timer)
+    }
+  }, [commit, conversationStore, runStoreWrite])
   const openConversation = (id: string) => {
     commit({ ...storeRef.current, activeConversationId: id })
+    if (conversationStore?.setActive) runStoreWrite(() => conversationStore.setActive?.(id))
     updatePage('chat')
   }
   const text = useMemo(() => ({ ...defaultText, ...given }), [given])
@@ -261,9 +343,21 @@ function ProviderState({ providers = defaultProviders, mcpServers = EMPTY_SERVER
     selectConversation: id => { if (!busy && storeRef.current.conversations.some(c => c.id === id)) openConversation(id) },
     deleteConversation: id => {
       if (busy) return
+      const pendingTimer = draftTimersRef.current.get(id)
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer)
+        draftTimersRef.current.delete(id)
+      }
       const conversations = storeRef.current.conversations.filter(c => c.id !== id)
       const activeConversationId = storeRef.current.activeConversationId === id ? newConversation().id : storeRef.current.activeConversationId
       commit({ conversations, activeConversationId })
+      if (conversationStore) {
+        persistedIdsRef.current.delete(id)
+        runStoreWrite(() => conversationStore.delete(id))
+        if (storeRef.current.activeConversationId === activeConversationId && conversationStore.setActive) {
+          runStoreWrite(() => conversationStore.setActive?.(activeConversationId))
+        }
+      }
       // Whatever it kept, whether or not the workspace and images are on now.
       files.remove(id).catch(() => setStorageError(true))
     },

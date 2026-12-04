@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { conversationBranch, isEmptyConversation, loadConversations, newConversation, saveConversations, type StoredConversations } from '../frontend/byok/storage'
+import { conversationBranch, isEmptyConversation, loadConversations, memoryConversationStore, newConversation, normalizeStoredConversations, readConversation, saveConversations, type StoredConversations } from '../frontend/byok/storage'
 import { loadConnection, sameConnection, saveConnection, subscribeConnection } from '../frontend/byok/connection'
 
 let items: Map<string, string>
@@ -128,4 +128,36 @@ test('conversation ids are 32 hex digits, made without crypto.randomUUID', () =>
     assert.equal(ids.size, 100)
     for (const id of ids) assert.match(id, /^[0-9a-f]{32}$/)
   } finally { Object.defineProperty(crypto, 'randomUUID', { configurable: true, value: original }) }
+})
+
+test('readConversation and normalizeStoredConversations hydrate JSON and Date records newest first', () => {
+  const fromIso = readConversation({ id: 'a', title: 'Older', updatedAt: 10, draft: '', ...tree([[userMessage, null]], 'u') })
+  const fromDate = readConversation({ id: 'b', title: 'Newer', updatedAt: 20, draft: '', ...tree([[{ ...userMessage, createdAt: new Date(at) }, null]], 'u') })
+  assert.ok(fromIso && fromIso.messages[0].message.createdAt instanceof Date)
+  assert.ok(fromDate && fromDate.messages[0].message.createdAt instanceof Date)
+
+  const normalized = normalizeStoredConversations({
+    conversations: [fromIso, fromDate, { id: 'invalid' }],
+    activeConversationId: 'b',
+  })
+  assert.equal(normalized.error, false)
+  assert.deepEqual(normalized.data.conversations.map(c => c.id), ['b', 'a'])
+  assert.equal(normalized.data.activeConversationId, 'b')
+  assert.equal(normalizeStoredConversations(null).error, true)
+})
+
+test('memoryConversationStore saves, loads newest first, tracks active, and deletes', async () => {
+  const store = memoryConversationStore()
+  const c1 = readConversation({ id: 'c1', title: 'First', updatedAt: 100, draft: '', ...tree([[userMessage, null]], 'u') })!
+  const c2 = readConversation({ id: 'c2', title: 'Second', updatedAt: 200, draft: '', ...tree([[userMessage, null]], 'u') })!
+  await store.save(c1)
+  await store.save(c2)
+  await store.setActive?.('c2')
+  const loaded = await store.load()
+  assert.deepEqual(loaded.conversations.map(c => c.id), ['c2', 'c1'])
+  assert.equal(loaded.activeConversationId, 'c2')
+  await store.delete('c2')
+  const afterDelete = await store.load()
+  assert.deepEqual(afterDelete.conversations.map(c => c.id), ['c1'])
+  assert.equal(afterDelete.activeConversationId, undefined)
 })
