@@ -12,8 +12,12 @@ export type AskAIProblem =
   | { reason: 'empty' }
   /** The network dropped during the response. */
   | { reason: 'connectionLost' }
-  /** The provider or an MCP server failed; `mcp` says whether any are configured. */
-  | { reason: 'failed'; mcp: boolean }
+  /**
+   * The provider or an MCP server failed; `mcp` says whether any are configured.
+   * When the provider returned a structured API error, `status`, `code`, and a credential-redacted
+   * `detail` carry what the provider reported (never request headers, URLs, or credentials).
+   */
+  | { reason: 'failed'; mcp: boolean; status?: number; code?: string; detail?: string }
   /** The message already holds `limit` elements from the page. */
   | { reason: 'pageElementLimit'; limit: number }
   /** The message already holds `limit` images. */
@@ -147,9 +151,17 @@ export const defaultText: AskAIText = {
       case 'steps': return 'The assistant used all its steps before finishing. Ask it to continue, or narrow the question.'
       case 'empty': return 'The model finished without writing an answer. Try again.'
       case 'connectionLost': return 'The connection was interrupted. Try again.'
-      case 'failed': return problem.mcp
-        ? 'Could not complete the response. Check your key, the model, the provider’s CORS support and the MCP servers, then try again.'
-        : 'Could not complete the response. Check your key, the model and the provider’s CORS support, then try again.'
+      case 'failed': {
+        if (problem.detail) {
+          return problem.status ? `${problem.detail} (HTTP ${problem.status})` : problem.detail
+        }
+        if (problem.status) {
+          return `The provider returned HTTP ${problem.status}. Try again in a moment.`
+        }
+        return problem.mcp
+          ? 'Could not complete the response. Check your key, the model, the provider’s CORS support and the MCP servers, then try again.'
+          : 'Could not complete the response. Check your key, the model and the provider’s CORS support, then try again.'
+      }
       case 'pageElementLimit': return `A message can hold at most ${problem.limit} elements from the page.`
       case 'imageLimit': return `A message can hold at most ${problem.limit} images.`
       case 'imageTooLarge': return `“${problem.name}” is larger than ${problem.megabytes} MB.`

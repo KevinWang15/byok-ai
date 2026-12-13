@@ -1,4 +1,4 @@
-import { streamText, stepCountIs, ToolChoiceViolationError, type ModelMessage, type ToolSet, type UserContent } from 'ai'
+import { APICallError, RetryError, streamText, stepCountIs, ToolChoiceViolationError, type ModelMessage, type ToolSet, type UserContent } from 'ai'
 import { createMCPClient, type MCPClient } from '@ai-sdk/mcp'
 import type { ChatModelAdapter, ThreadMessage, ThreadAssistantMessagePart } from '@assistant-ui/react'
 import type { McpServerConfig, ProviderPreset, ProviderValues } from './types'
@@ -60,6 +60,102 @@ export const FINAL_STEP_INSTRUCTION = 'No more tool calls are available for this
 
 // fetch rejects with a TypeError when the network fails, in browsers and in Node.
 const isNetworkFailure = (error: unknown) => error instanceof TypeError || (typeof navigator !== 'undefined' && navigator.onLine === false)
+
+const SECRET_KEY_NAME = /key|token|secret|password|auth/i
+const MAX_ERROR_DETAIL = 400
+
+function collectSecrets(provider: ProviderPreset, values: ProviderValues): string[] {
+  const passwordFields = new Set(provider.fields?.filter(field => field.type === 'password').map(field => field.name) ?? [])
+  const secrets: string[] = []
+  for (const [name, value] of Object.entries(values)) {
+    const trimmed = value.trim()
+    if (trimmed.length >= 6 && (passwordFields.has(name) || SECRET_KEY_NAME.test(name))) {
+      secrets.push(trimmed)
+    }
+  }
+  return secrets
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+function nonGenericCode(value: unknown): string | undefined {
+  const code = nonEmptyString(value)
+  return code && code.toLowerCase() !== 'error' ? code : undefined
+}
+
+function sanitizeDetail(raw: string, secrets: readonly string[]): string | undefined {
+  let text = raw.replace(/\s+/g, ' ').trim()
+  if (!text || /^<!doctype\b|^<html\b/i.test(text)) return undefined
+  for (const secret of secrets) {
+    if (text.includes(secret)) text = text.split(secret).join('[redacted]')
+  }
+  // Defense-in-depth: scrub echoed bearer tokens, key query params, or common API key prefixes.
+  text = text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
+    .replace(/([?&](?:api_?key|key|token|access_token)=)[^&\s]+/gi, '$1[redacted]')
+    .replace(/\b(?:sk|pk|vk|rk|ak|ghp|gho|xoxb|xoxp)-[A-Za-z0-9._-]{8,}\b/g, '[redacted]')
+  if (text.length > MAX_ERROR_DETAIL) text = `${text.slice(0, MAX_ERROR_DETAIL - 1).trimEnd()}…`
+  return text || undefined
+}
+
+function extractStructuredError(body: unknown): { code?: string; detail?: string } {
+  if (!body || typeof body !== 'object') return {}
+  const record = body as Record<string, unknown>
+  const nested = record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : undefined
+  const extra = record.extra_fields && typeof record.extra_fields === 'object' ? (record.extra_fields as Record<string, unknown>) : undefined
+  const code = nonGenericCode(nested?.code)
+    ?? nonGenericCode(record.type)
+    ?? nonGenericCode(nested?.type)
+    ?? nonGenericCode(record.code)
+    ?? nonGenericCode(extra?.error_type)
+  const detail = nonEmptyString(nested?.message)
+    ?? nonEmptyString(record.message)
+    ?? nonEmptyString(record.error)
+  return { ...(code && { code }), ...(detail && { detail }) }
+}
+
+/**
+ * Extracts only safe, credential-redacted provider error metadata (`status`, `code`, `detail`)
+ * from structured HTTP/stream API failures. Arbitrary Error instances (which may include request
+ * headers, URLs with query keys, or internal stack details) yield `{}`.
+ */
+function extractProviderFailure(
+  error: unknown,
+  provider: ProviderPreset,
+  values: ProviderValues,
+): { status?: number; code?: string; detail?: string } {
+  const unwrapped = RetryError.isInstance(error) ? error.lastError : error
+  const secrets = collectSecrets(provider, values)
+  if (APICallError.isInstance(unwrapped)) {
+    const status = typeof unwrapped.statusCode === 'number' && Number.isFinite(unwrapped.statusCode)
+      ? unwrapped.statusCode
+      : undefined
+    let parsed: unknown = unwrapped.data
+    if (typeof unwrapped.responseBody === 'string' && unwrapped.responseBody.trim()) {
+      try { parsed = JSON.parse(unwrapped.responseBody) } catch { /* fall back to unwrapped.data */ }
+    }
+    const structured = extractStructuredError(parsed)
+    const rawDetail = structured.detail ?? nonEmptyString(unwrapped.message)
+    const detail = rawDetail ? sanitizeDetail(rawDetail, secrets) : undefined
+    return {
+      ...(status !== undefined && { status }),
+      ...(structured.code && { code: structured.code }),
+      ...(detail && { detail }),
+    }
+  }
+  // Mid-stream SSE provider error objects (plain records, never arbitrary Error instances).
+  if (unwrapped && typeof unwrapped === 'object' && !(unwrapped instanceof Error)) {
+    const structured = extractStructuredError(unwrapped)
+    const detail = structured.detail ? sanitizeDetail(structured.detail, secrets) : undefined
+    return {
+      ...(structured.code && { code: structured.code }),
+      ...(detail && { detail }),
+    }
+  }
+  return {}
+}
 
 function lastToolCall(content: ThreadAssistantMessagePart[]) {
   for (let i = content.length - 1; i >= 0; i--) if (content[i].type === 'tool-call') return i
@@ -213,9 +309,15 @@ export function createBrowserAdapter(options: {
         if (outcome !== 'answered') options.onError({ reason: outcome }, answer)
       } catch (error) {
         if (!abortSignal.aborted) {
-          // Raw provider errors are neither shown nor attached (nor traced): some carry request headers or URLs with keys.
+          // Raw provider errors are never attached or traced; only sanitized structured API error
+          // details (status, code, redacted provider message) are surfaced in AskAIProblem.
           outcome = isNetworkFailure(error) ? 'connectionLost' : 'failed'
-          options.onError(outcome === 'connectionLost' ? { reason: outcome } : { reason: outcome, mcp: options.servers.length > 0 }, answer)
+          options.onError(
+            outcome === 'connectionLost'
+              ? { reason: outcome }
+              : { reason: outcome, mcp: options.servers.length > 0, ...extractProviderFailure(error, options.provider, options.values) },
+            answer,
+          )
           // eslint-disable-next-line preserve-caught-error
           throw new Error('Provider or MCP request failed.')
         }

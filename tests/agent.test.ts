@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { MockLanguageModelV4 } from 'ai/test'
-import { simulateReadableStream, tool } from 'ai'
+import { APICallError, RetryError, simulateReadableStream, tool } from 'ai'
 import { z } from 'zod'
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
 import type { ChatModelRunOptions, ChatModelRunResult, ThreadMessage } from '@assistant-ui/react'
@@ -208,6 +208,86 @@ test('provider failures give a safe error without exposing credentials', async (
   assert.match(defaultText.problem(errors.at(-1)!), /CORS/)
   assert.doesNotMatch(defaultText.problem(errors.at(-1)!), /MCP/, 'mentions MCP servers only when there are some')
   assert.ok(!JSON.stringify(errors).includes('secret-key'))
+})
+test('structured API errors surface status, code, and credential-redacted detail', async () => {
+  const runWith = async (error: unknown, values: Record<string, string> = { apiKey: 'vk-my-secret-999', model: 'DeepSeek-V4.1' }) => {
+    const errors: (AskAIProblem | undefined)[] = []
+    const model = new MockLanguageModelV4({ doStream: async () => { throw error } })
+    const adapter = createBrowserAdapter({
+      provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => model },
+      values, servers: [], systemPrompt: '', maxSteps: 2, onError: e => errors.push(e),
+    })
+    await assert.rejects(async () => { for await (const _ of adapter.run(runOptions()) as AsyncGenerator<ChatModelRunResult>) { void _ } })
+    return errors.at(-1)!
+  }
+
+  // Bifrost / gateway 402 budget_exceeded
+  const budget = await runWith(new APICallError({
+    message: 'AI budget exceeded: used 1283.59 of 200.00 USD this month',
+    url: 'https://gateway.example/v1/chat/completions?api_key=vk-my-secret-999',
+    requestBodyValues: {},
+    statusCode: 402,
+    responseBody: JSON.stringify({
+      type: 'budget_exceeded',
+      status_code: 402,
+      error: { message: 'AI budget exceeded: used 1283.59 of 200.00 USD this month' },
+      extra_fields: { error_type: 'policy_budget_exceeded' },
+    }),
+  }))
+  assert.deepEqual(budget, {
+    reason: 'failed',
+    mcp: false,
+    status: 402,
+    code: 'budget_exceeded',
+    detail: 'AI budget exceeded: used 1283.59 of 200.00 USD this month',
+  })
+  assert.equal(defaultText.problem(budget), 'AI budget exceeded: used 1283.59 of 200.00 USD this month (HTTP 402)')
+
+  // Anthropic nested error type (skip generic top-level "error")
+  const overloaded = await runWith(new APICallError({
+    message: 'Overloaded',
+    url: 'https://api.anthropic.com/v1/messages',
+    requestBodyValues: {},
+    statusCode: 529,
+    responseBody: JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+  }))
+  assert.deepEqual(overloaded, { reason: 'failed', mcp: false, status: 529, code: 'overloaded_error', detail: 'Overloaded' })
+
+  // Provider echoing API key in message + RetryError unwrapping: key redacted, model name preserved
+  const rejected = await runWith(new RetryError({
+    message: 'Failed after 1 attempt',
+    reason: 'maxRetriesExceeded',
+    errors: [new APICallError({
+      message: 'Incorrect API key provided: vk-my-secret-999 for DeepSeek-V4.1',
+      url: 'https://api.openai.com/v1/chat/completions',
+      requestBodyValues: {},
+      statusCode: 401,
+      responseBody: JSON.stringify({
+        error: { message: 'Incorrect API key provided: vk-my-secret-999 (sk-extra-token-12345) for DeepSeek-V4.1', code: 'invalid_api_key' },
+      }),
+    })],
+  }))
+  assert.equal(rejected.reason, 'failed')
+  assert.equal(rejected.status, 401)
+  assert.equal(rejected.code, 'invalid_api_key')
+  assert.equal(rejected.detail, 'Incorrect API key provided: [redacted] ([redacted]) for DeepSeek-V4.1')
+  assert.ok(!JSON.stringify(rejected).includes('vk-my-secret'))
+  assert.ok(!JSON.stringify(rejected).includes('sk-extra-token'))
+
+  // HTML proxy error page omits raw markup but preserves status
+  const html502 = await runWith(new APICallError({
+    message: '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>',
+    url: 'https://gateway.example/v1/chat/completions',
+    requestBodyValues: {},
+    statusCode: 502,
+    responseBody: '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>',
+  }))
+  assert.deepEqual(html502, { reason: 'failed', mcp: false, status: 502 })
+  assert.equal(defaultText.problem(html502), 'The provider returned HTTP 502. Try again in a moment.')
+
+  // Mid-stream SSE provider error object
+  const streamErr = await runWith({ error: { message: 'Context length exceeded', code: 'context_length_exceeded' } })
+  assert.deepEqual(streamErr, { reason: 'failed', mcp: false, code: 'context_length_exceeded', detail: 'Context length exceeded' })
 })
 test('pre-aborted runs stop before connecting or invoking a model', async () => {
   const controller = new AbortController(); controller.abort()
