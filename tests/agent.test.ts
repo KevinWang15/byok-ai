@@ -210,7 +210,7 @@ test('provider failures give a safe error without exposing credentials', async (
   assert.ok(!JSON.stringify(errors).includes('secret-key'))
 })
 test('structured API errors surface status, code, and credential-redacted detail', async () => {
-  const runWith = async (error: unknown, values: Record<string, string> = { apiKey: 'vk-my-secret-999', model: 'DeepSeek-V4.1' }) => {
+  const runWith = async (error: unknown, values: Record<string, string> = { apiKey: 'test-secret-key-999', model: 'gpt-4.1-mini' }) => {
     const errors: (AskAIProblem | undefined)[] = []
     const model = new MockLanguageModelV4({ doStream: async () => { throw error } })
     const adapter = createBrowserAdapter({
@@ -221,29 +221,27 @@ test('structured API errors surface status, code, and credential-redacted detail
     return errors.at(-1)!
   }
 
-  // Bifrost / gateway 402 budget_exceeded
+  // Generic HTTP 402 top-level type + nested error message
   const budget = await runWith(new APICallError({
-    message: 'AI budget exceeded: used 1283.59 of 200.00 USD this month',
-    url: 'https://gateway.example/v1/chat/completions?api_key=vk-my-secret-999',
+    message: 'Monthly quota exceeded',
+    url: 'https://provider.example/v1/chat/completions?api_key=test-secret-key-999',
     requestBodyValues: {},
     statusCode: 402,
     responseBody: JSON.stringify({
-      type: 'budget_exceeded',
-      status_code: 402,
-      error: { message: 'AI budget exceeded: used 1283.59 of 200.00 USD this month' },
-      extra_fields: { error_type: 'policy_budget_exceeded' },
+      type: 'quota_exceeded',
+      error: { message: 'Monthly quota exceeded' },
     }),
   }))
   assert.deepEqual(budget, {
     reason: 'failed',
     mcp: false,
     status: 402,
-    code: 'budget_exceeded',
-    detail: 'AI budget exceeded: used 1283.59 of 200.00 USD this month',
+    code: 'quota_exceeded',
+    detail: 'Monthly quota exceeded',
   })
-  assert.equal(defaultText.problem(budget), 'AI budget exceeded: used 1283.59 of 200.00 USD this month (HTTP 402)')
+  assert.equal(defaultText.problem(budget), 'Monthly quota exceeded (HTTP 402)')
 
-  // Anthropic nested error type (skip generic top-level "error")
+  // Anthropic nested error type (skips generic top-level "error")
   const overloaded = await runWith(new APICallError({
     message: 'Overloaded',
     url: 'https://api.anthropic.com/v1/messages',
@@ -253,31 +251,45 @@ test('structured API errors surface status, code, and credential-redacted detail
   }))
   assert.deepEqual(overloaded, { reason: 'failed', mcp: false, status: 529, code: 'overloaded_error', detail: 'Overloaded' })
 
-  // Provider echoing API key in message + RetryError unwrapping: key redacted, model name preserved
+  // Google Gemini nested error status (numeric code, string status)
+  const exhausted = await runWith(new APICallError({
+    message: 'Resource has been exhausted.',
+    url: 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent',
+    requestBodyValues: {},
+    statusCode: 429,
+    responseBody: JSON.stringify({ error: { code: 429, message: 'Resource has been exhausted.', status: 'RESOURCE_EXHAUSTED' } }),
+  }))
+  assert.deepEqual(exhausted, { reason: 'failed', mcp: false, status: 429, code: 'RESOURCE_EXHAUSTED', detail: 'Resource has been exhausted.' })
+
+  // Provider echoing API key / bearer token / query key + RetryError unwrapping: secrets redacted, model name preserved
   const rejected = await runWith(new RetryError({
     message: 'Failed after 1 attempt',
     reason: 'maxRetriesExceeded',
     errors: [new APICallError({
-      message: 'Incorrect API key provided: vk-my-secret-999 for DeepSeek-V4.1',
+      message: 'Incorrect API key provided: test-secret-key-999 for gpt-4.1-mini',
       url: 'https://api.openai.com/v1/chat/completions',
       requestBodyValues: {},
       statusCode: 401,
       responseBody: JSON.stringify({
-        error: { message: 'Incorrect API key provided: vk-my-secret-999 (sk-extra-token-12345) for DeepSeek-V4.1', code: 'invalid_api_key' },
+        error: {
+          message: 'Incorrect API key provided: test-secret-key-999 (Bearer eyJhbGciOiJIUzI1NiJ9.abc) at https://api.example?api_key=rawsecret123 for gpt-4.1-mini',
+          code: 'invalid_api_key',
+        },
       }),
     })],
   }))
   assert.equal(rejected.reason, 'failed')
   assert.equal(rejected.status, 401)
   assert.equal(rejected.code, 'invalid_api_key')
-  assert.equal(rejected.detail, 'Incorrect API key provided: [redacted] ([redacted]) for DeepSeek-V4.1')
-  assert.ok(!JSON.stringify(rejected).includes('vk-my-secret'))
-  assert.ok(!JSON.stringify(rejected).includes('sk-extra-token'))
+  assert.equal(rejected.detail, 'Incorrect API key provided: [redacted] (Bearer [redacted]) at https://api.example?api_key=[redacted] for gpt-4.1-mini')
+  assert.ok(!JSON.stringify(rejected).includes('test-secret-key-999'))
+  assert.ok(!JSON.stringify(rejected).includes('eyJhbGci'))
+  assert.ok(!JSON.stringify(rejected).includes('rawsecret123'))
 
   // HTML proxy error page omits raw markup but preserves status
   const html502 = await runWith(new APICallError({
     message: '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>',
-    url: 'https://gateway.example/v1/chat/completions',
+    url: 'https://provider.example/v1/chat/completions',
     requestBodyValues: {},
     statusCode: 502,
     responseBody: '<!DOCTYPE html><html><body>502 Bad Gateway</body></html>',

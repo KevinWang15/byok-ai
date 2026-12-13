@@ -91,11 +91,10 @@ function sanitizeDetail(raw: string, secrets: readonly string[]): string | undef
   for (const secret of secrets) {
     if (text.includes(secret)) text = text.split(secret).join('[redacted]')
   }
-  // Defense-in-depth: scrub echoed bearer tokens, key query params, or common API key prefixes.
+  // Defense-in-depth: scrub echoed HTTP bearer tokens and credential query parameters.
   text = text
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [redacted]')
     .replace(/([?&](?:api_?key|key|token|access_token)=)[^&\s]+/gi, '$1[redacted]')
-    .replace(/\b(?:sk|pk|vk|rk|ak|ghp|gho|xoxb|xoxp)-[A-Za-z0-9._-]{8,}\b/g, '[redacted]')
   if (text.length > MAX_ERROR_DETAIL) text = `${text.slice(0, MAX_ERROR_DETAIL - 1).trimEnd()}…`
   return text || undefined
 }
@@ -104,12 +103,13 @@ function extractStructuredError(body: unknown): { code?: string; detail?: string
   if (!body || typeof body !== 'object') return {}
   const record = body as Record<string, unknown>
   const nested = record.error && typeof record.error === 'object' ? (record.error as Record<string, unknown>) : undefined
-  const extra = record.extra_fields && typeof record.extra_fields === 'object' ? (record.extra_fields as Record<string, unknown>) : undefined
+  // Standard JSON error envelopes across providers: nested error object first (OpenAI `code`/`type`,
+  // Anthropic `type`, Google `status`), then top-level `code`/`type`.
   const code = nonGenericCode(nested?.code)
-    ?? nonGenericCode(record.type)
     ?? nonGenericCode(nested?.type)
+    ?? nonGenericCode(nested?.status)
     ?? nonGenericCode(record.code)
-    ?? nonGenericCode(extra?.error_type)
+    ?? nonGenericCode(record.type)
   const detail = nonEmptyString(nested?.message)
     ?? nonEmptyString(record.message)
     ?? nonEmptyString(record.error)

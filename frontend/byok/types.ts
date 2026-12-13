@@ -39,7 +39,7 @@ export interface McpServerConfig {
    * Whether its tools are named `id__toolName` (the default), so servers can't collide; false
    * keeps the names the server gives, for one whose names are unique already. An LLM gateway's own
    * MCP endpoint is one: the gateway may add the same tools to the model's requests itself, and
-   * declared under its own names they aren't added twice (Bifrost skips a tool the request has).
+   * declared under its own names they aren't added twice (a gateway skips tools already in the request).
    * A name another server or a page tool has fails the answer, as any duplicate does.
    */
   prefixTools?: boolean
