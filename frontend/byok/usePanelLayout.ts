@@ -19,6 +19,10 @@ export interface PanelLayoutOptions {
 }
 const defaultMargin = () => window.innerWidth <= 640 ? 12 : 16
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
+// A press on the header or a resize handle focuses it, so the arrow keys carry on from there. The
+// press cancels the browser's own focusing, so this is a script's focus, which browsers draw as a
+// keyboard focus ring after typing (in the composer, say); a press is not keyboard navigation.
+const focusFromPointer = (element: HTMLElement) => element.focus({ focusVisible: false })
 function loadPreferences(key: string): Preferences {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
@@ -93,7 +97,7 @@ export function usePanelLayout({ storageKey, margin = defaultMargin, minSize = 3
     onPointerDown(event: PointerEvent<HTMLElement>) {
       if (event.button !== 0 || !event.isPrimary) return
       event.preventDefault()
-      event.currentTarget.focus()
+      focusFromPointer(event.currentTarget)
       event.currentTarget.setPointerCapture(event.pointerId)
       drag.current = { x: event.clientX, y: event.clientY, rect: rectOf(event.currentTarget), edge }
       setResizing(true)
@@ -140,7 +144,7 @@ export function usePanelLayout({ storageKey, margin = defaultMargin, minSize = 3
           (event.target as HTMLElement).closest('button, a, input, select, textarea, [role="button"]')) return
         const b = bounds(event.currentTarget)
         event.preventDefault()
-        event.currentTarget.focus()
+        focusFromPointer(event.currentTarget)
         event.currentTarget.setPointerCapture(event.pointerId)
         move.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
           left: b.left, top: b.top, width: b.width, height: b.height, original: preferences.position, moved: false }
