@@ -138,14 +138,15 @@ test('a dropped connection says so instead of blaming the key or CORS', async ()
   assert.deepEqual(errors.at(-1), { reason: 'connectionLost' })
 })
 test('after the tool budget, and on the last step, the model answers without tools', async () => {
-  const toolStep = (id: string) => stream([{ type: 'tool-call', toolCallId: id, toolName: 'missing_tool', input: '{}' },
-    { type: 'tool-call', toolCallId: id + 'b', toolName: 'missing_tool', input: '{}' }, { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage }])
+  const toolStep = (id: string) => stream([{ type: 'tool-call', toolCallId: id, toolName: 'lookup', input: '{}' },
+    { type: 'tool-call', toolCallId: id + 'b', toolName: 'lookup', input: '{}' }, { type: 'finish', finishReason: { unified: 'tool-calls', raw: undefined }, usage }])
   const answer = stream([{ type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Done.' }, { type: 'text-end', id: 't' },
     { type: 'finish', finishReason: { unified: 'stop', raw: undefined }, usage }])
   const run = async (maxSteps: number, maxToolCalls?: number) => {
     const model = new MockLanguageModelV4({ doStream: [toolStep('a'), toolStep('b'), answer] })
     const adapter = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => model },
-      values: {}, servers: [], systemPrompt: 'Help.', maxSteps, maxToolCalls, onError: () => {} })
+      values: {}, servers: [], systemPrompt: 'Help.', maxSteps, maxToolCalls, onError: () => {},
+      clientTools: () => ({ lookup: tool({ description: 'Look up.', inputSchema: z.object({}), execute: () => Promise.resolve('found') }) }) })
     for await (const _ of adapter.run(runOptions()) as AsyncGenerator<ChatModelRunResult>) { void _ }
     return model.doStreamCalls.map(call => ({ toolChoice: call.toolChoice?.type, final: JSON.stringify(call.prompt).includes(FINAL_STEP_INSTRUCTION) }))
   }

@@ -1,4 +1,4 @@
-import { APICallError, RetryError, streamText, stepCountIs, ToolChoiceViolationError, type ModelMessage, type ToolSet, type UserContent } from 'ai'
+import { APICallError, RetryError, streamText, stepCountIs, ToolChoiceViolationError, type LanguageModel, type ModelMessage, type Output, type TextStreamPart, type ToolSet, type UserContent } from 'ai'
 import { createMCPClient, type MCPClient } from '@ai-sdk/mcp'
 import type { ChatModelAdapter, ThreadMessage, ThreadAssistantMessagePart } from '@assistant-ui/react'
 import type { McpServerConfig, ProviderPreset, ProviderValues } from './types'
@@ -157,9 +157,140 @@ function extractProviderFailure(
   return {}
 }
 
-function lastToolCall(content: ThreadAssistantMessagePart[]) {
-  for (let i = content.length - 1; i >= 0; i--) if (content[i].type === 'tool-call') return i
-  return -1
+/**
+ * Why a run failed, as the assistant says it: the network dropped, or what the provider reported
+ * (sanitized of `values`' secrets). `mcp`: whether the run had MCP servers, which the wording names.
+ */
+export function agentProblem(error: unknown, options: { provider: ProviderPreset; values: ProviderValues; mcp?: boolean }): Extract<AskAIProblem, { reason: 'connectionLost' | 'failed' }> {
+  // Raw provider errors are never attached or traced; only sanitized structured API error details
+  // (status, code, redacted provider message) are.
+  if (isNetworkFailure(error)) return { reason: 'connectionLost' }
+  return { reason: 'failed', mcp: options.mcp === true, ...extractProviderFailure(error, options.provider, options.values) }
+}
+
+/** What happens during a run, in order: the answer's text as it is written, and each tool call and how it ended. */
+export type AgentEvent =
+  | { type: 'text-delta'; text: string }
+  | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
+  | { type: 'tool-result'; toolCallId: string; toolName: string; output: unknown }
+  | { type: 'tool-error'; toolCallId: string; toolName: string; error: unknown }
+
+export interface AgentLoopOptions {
+  model: LanguageModel
+  system?: string
+  /** The conversation so far, the question last (`toModelMessages` makes them from a thread). */
+  messages: ModelMessage[]
+  tools?: ToolSet
+  maxSteps: number
+  /** Once this many tools have run, the next step answers without tools. */
+  maxToolCalls?: number
+  maxOutputTokens?: number
+  /** A structured answer instead of text: the AI SDK's `Output` (e.g. `Output.object({ schema })`). */
+  output?: Output.Output
+  abortSignal: AbortSignal
+  /** Each part of the model's stream as it arrives, for tracing. */
+  onPart?: (part: TextStreamPart<ToolSet>) => void
+  /** Just before each step that must answer without tools, for tracing. */
+  onAnswerStep?: () => void
+}
+
+export interface AgentLoopResult {
+  /** It answered, or why not: cut off at the output limit, out of steps, or it wrote nothing. */
+  outcome: 'answered' | 'length' | 'steps' | 'empty'
+  /** The answer: what it wrote after its last tool call. */
+  text: string
+  /** With `output`: the structured value. */
+  output?: unknown
+  /** Tokens across every model call of the run, as the provider reported them. */
+  usage: { inputTokens?: number; outputTokens?: number }
+}
+
+/**
+ * The agent loop, on its own: the model calls tools and gets their results, step by step, until it
+ * answers. The last step (`maxSteps`), and the first after the tool budget (`maxToolCalls`), must
+ * answer without tools (told so in its instructions); a model that stops without a word is asked once more, without tools. It
+ * yields what happens and returns how it ended. It throws when the provider fails, `abortSignal`
+ * aborts, or the answer doesn't fit `output`; `agentProblem` says why a provider failed. The chat
+ * (`createBrowserAdapter`) runs on it, as can a host's own runs.
+ */
+export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<AgentEvent, AgentLoopResult> {
+  const { model, messages, tools = {}, abortSignal, maxSteps } = options
+  const system = options.system ?? ''
+  const finalInstructions = [system, FINAL_STEP_INSTRUCTION].filter(Boolean).join('\n\n')
+  // The answering steps are told there are no more tools; a run without tools has none to stop.
+  const hasTools = Object.keys(tools).length > 0
+  const limit = options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}
+  // Text written before the last tool call is not the answer.
+  let answer = ''
+  // Counted step by step, so a run that ends early still has what it used.
+  const usage: AgentLoopResult['usage'] = {}
+  // Streams one call of the model; returns how it ended.
+  const pump = async function* (result: ReturnType<typeof streamText>): AsyncGenerator<AgentEvent, string | undefined> {
+    for await (const event of result.fullStream) {
+      options.onPart?.(event)
+      // A model that calls tools on the answering step anyway has run out of steps.
+      if (event.type === 'error' && ToolChoiceViolationError.isInstance(event.error)) return 'tool-calls'
+      if (event.type === 'error') throw event.error
+      if (event.type === 'finish') return event.finishReason
+      if (event.type === 'finish-step') {
+        for (const key of ['inputTokens', 'outputTokens'] as const) {
+          const used = event.usage[key]
+          if (used !== undefined) usage[key] = (usage[key] ?? 0) + used
+        }
+      } else if (event.type === 'text-delta') {
+        answer += event.text
+        yield { type: 'text-delta', text: event.text }
+      } else if (event.type === 'tool-call') {
+        answer = ''
+        yield { type: 'tool-call', toolCallId: event.toolCallId, toolName: event.toolName, input: event.input }
+      } else if (event.type === 'tool-result') {
+        yield { type: 'tool-result', toolCallId: event.toolCallId, toolName: event.toolName, output: event.output }
+      } else if (event.type === 'tool-error') {
+        yield { type: 'tool-error', toolCallId: event.toolCallId, toolName: event.toolName, error: event.error }
+      }
+    }
+    // An aborted stream ends without a finish.
+    abortSignal.throwIfAborted()
+    return undefined
+  }
+  const result = streamText({
+    model, system, messages, tools,
+    ...(options.output && { output: options.output }),
+    stopWhen: stepCountIs(maxSteps), abortSignal, maxRetries: 0, onError: () => {},
+    // The last step, or the first after the tool budget is spent, answers instead of calling tools.
+    prepareStep: ({ steps, stepNumber }) => {
+      if (!hasTools) return undefined
+      const calls = steps.reduce((total, step) => total + step.toolCalls.length, 0)
+      const spent = options.maxToolCalls !== undefined && calls >= options.maxToolCalls
+      if (!spent && stepNumber < maxSteps - 1) return undefined
+      options.onAnswerStep?.()
+      return { toolChoice: 'none', instructions: finalInstructions }
+    },
+    ...limit,
+  })
+  let finish = yield* pump(result)
+  // Models sometimes stop with nothing but whitespace. Ask once more, without tools, with
+  // everything this run did so far (without tools, that's the same question again). A structured
+  // answer is its output, not its text.
+  if (finish === 'stop' && !answer.trim() && !options.output) {
+    // Each step's messages hold only that step; the empty last one is left out.
+    const done = (await result.steps).slice(0, -1).flatMap(step => step.response.messages)
+    if (hasTools) options.onAnswerStep?.()
+    const retry = streamText({
+      model, tools, toolChoice: 'none', abortSignal, maxRetries: 0, onError: () => {}, ...limit,
+      ...hasTools
+        ? { system: finalInstructions, messages: [...messages, ...done, { role: 'user', content: FINAL_STEP_INSTRUCTION }] }
+        : { system, messages },
+    })
+    finish = yield* pump(retry)
+  }
+  const output: unknown = options.output && finish !== 'length' ? await result.output : undefined
+  // How it ended: 'length' was cut off; 'tool-calls' means the step limit ended the loop.
+  const outcome = finish === 'length' ? 'length'
+    : finish === 'tool-calls' ? 'steps'
+      : !answer.trim() && !options.output ? 'empty'
+        : 'answered'
+  return { outcome, text: answer, ...(options.output && { output }), usage }
 }
 
 export function createBrowserAdapter(options: {
@@ -241,83 +372,48 @@ export function createBrowserAdapter(options: {
             canSave: options.workspace !== undefined,
           }))
         }
-        const model = options.provider.createModel(options.values)
         const history = await toModelMessages(messages, {
           images: options.images && { store: options.images, accepted: options.provider.acceptsImages === true },
           pageElements: options.pageElements !== undefined,
         })
         trace.given(history)
-        const finalInstructions = [options.systemPrompt, FINAL_STEP_INSTRUCTION].filter(Boolean).join('\n\n')
-        // Streams one run into content; returns how it ended.
-        const pump = async function* (result: ReturnType<typeof streamText>) {
-          for await (const event of result.fullStream) {
-            trace.record(event)
-            // A model that calls tools on the answering step anyway has run out of steps.
-            if (event.type === 'error' && ToolChoiceViolationError.isInstance(event.error)) return 'tool-calls'
-            if (event.type === 'error') throw event.error
-            if (event.type === 'finish') return event.finishReason
-            if (event.type === 'text-delta') {
-              const last = content.at(-1)
-              if (last?.type === 'text') content[content.length - 1] = { type: 'text', text: last.text + event.text }
-              else content.push({ type: 'text', text: event.text })
-            } else if (event.type === 'tool-call') {
-              content.push({ type: 'tool-call', toolCallId: event.toolCallId, toolName: event.toolName,
-                args: event.input as Record<string, never>, argsText: JSON.stringify(event.input) })
-            } else if (event.type === 'tool-result' || event.type === 'tool-error') {
-              const index = content.findIndex(p => p.type === 'tool-call' && p.toolCallId === event.toolCallId)
-              const part = content[index]
-              if (part?.type === 'tool-call') content[index] = { ...part,
-                result: event.type === 'tool-result' ? event.output : { error: String(event.error) },
-                isError: event.type === 'tool-error' }
-            }
-            yield { content: [...content] }
-          }
-          return undefined
-        }
-        // Text written before the last tool call is not the answer.
-        const answered = () => content.slice(lastToolCall(content) + 1).some(p => p.type === 'text' && p.text.trim())
-        const result = streamText({
-          model, system: options.systemPrompt, messages: history, tools,
-          stopWhen: stepCountIs(options.maxSteps), abortSignal, maxRetries: 0, onError: () => {},
-          // The last step, or the first after the tool budget is spent, answers instead of calling tools.
-          prepareStep: ({ steps, stepNumber }) => {
-            const calls = steps.reduce((total, step) => total + step.toolCalls.length, 0)
-            const spent = options.maxToolCalls !== undefined && calls >= options.maxToolCalls
-            if (!spent && stepNumber < options.maxSteps - 1) return undefined
-            trace.answerNext()
-            return { toolChoice: 'none', instructions: finalInstructions }
-          },
-          ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+        const loop = runAgentLoop({
+          model: options.provider.createModel(options.values), system: options.systemPrompt, messages: history, tools,
+          maxSteps: options.maxSteps, maxToolCalls: options.maxToolCalls, maxOutputTokens: options.maxOutputTokens, abortSignal,
+          onPart: part => trace.record(part), onAnswerStep: () => trace.answerNext(),
         })
-        let finish = yield* pump(result)
-        // Models sometimes stop with nothing but whitespace. Ask once more, without tools,
-        // with everything this run did so far.
-        if (finish === 'stop' && !answered()) {
-          // Each step's messages hold only that step; the empty last one is left out.
-          const done = (await result.steps).slice(0, -1).flatMap(step => step.response.messages)
-          trace.answerNext()
-          finish = yield* pump(streamText({
-            model, system: finalInstructions, messages: [...history, ...done, { role: 'user', content: FINAL_STEP_INSTRUCTION }],
-            tools, toolChoice: 'none', abortSignal, maxRetries: 0, onError: () => {},
-            ...(options.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-          }))
+        // The answer as the chat shows it: its text and tool calls so far, each call with its result once it has one.
+        for (;;) {
+          const step = await loop.next()
+          if (step.done) {
+            if (step.value.outcome !== 'answered') {
+              outcome = step.value.outcome
+              options.onError({ reason: outcome }, answer)
+            }
+            break
+          }
+          const event = step.value
+          if (event.type === 'text-delta') {
+            const last = content.at(-1)
+            if (last?.type === 'text') content[content.length - 1] = { type: 'text', text: last.text + event.text }
+            else content.push({ type: 'text', text: event.text })
+          } else if (event.type === 'tool-call') {
+            content.push({ type: 'tool-call', toolCallId: event.toolCallId, toolName: event.toolName,
+              args: event.input as Record<string, never>, argsText: JSON.stringify(event.input) })
+          } else {
+            const index = content.findIndex(p => p.type === 'tool-call' && p.toolCallId === event.toolCallId)
+            const part = content[index]
+            if (part?.type === 'tool-call') content[index] = { ...part,
+              result: event.type === 'tool-result' ? event.output : { error: String(event.error) },
+              isError: event.type === 'tool-error' }
+          }
+          yield { content: [...content] }
         }
-        // How the answer ended: 'length' was cut off; 'tool-calls' means the step limit ended the loop.
-        if (finish === 'length') outcome = 'length'
-        else if (finish === 'tool-calls') outcome = 'steps'
-        else if (!answered()) outcome = 'empty'
-        if (outcome !== 'answered') options.onError({ reason: outcome }, answer)
       } catch (error) {
         if (!abortSignal.aborted) {
-          // Raw provider errors are never attached or traced; only sanitized structured API error
-          // details (status, code, redacted provider message) are surfaced in AskAIProblem.
-          outcome = isNetworkFailure(error) ? 'connectionLost' : 'failed'
-          options.onError(
-            outcome === 'connectionLost'
-              ? { reason: outcome }
-              : { reason: outcome, mcp: options.servers.length > 0, ...extractProviderFailure(error, options.provider, options.values) },
-            answer,
-          )
+          const problem = agentProblem(error, { provider: options.provider, values: options.values, mcp: options.servers.length > 0 })
+          outcome = problem.reason
+          options.onError(problem, answer)
           // eslint-disable-next-line preserve-caught-error
           throw new Error('Provider or MCP request failed.')
         }

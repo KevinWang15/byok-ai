@@ -121,7 +121,9 @@ test('the model reads an element the user added, through the MCP tools and the p
     const usage = { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } }
     const stream = (chunks: LanguageModelV4StreamPart[]) => ({ stream: simulateReadableStream({ chunks, initialDelayInMs: null, chunkDelayInMs: null }) })
     const registry = pageElementRegistry()
-    const clock = registry.add(element({ [A.description]: 'The clock', [A.source]: source({ time: { mcp: 'docs__get_current_time', params: { timezone: 'UTC' } }, zone: { reader: 'zone' } }) }))
+    // The registry holds elements weakly, as a page's are; the page here is this test, which keeps the clock until the end.
+    const onPage = element({ [A.description]: 'The clock', [A.source]: source({ time: { mcp: 'docs__get_current_time', params: { timezone: 'UTC' } }, zone: { reader: 'zone' } }) })
+    const clock = registry.add(onPage)
     const gone = registry.add(element({ [A.description]: 'A removed panel' }, false))
     const call = (id: string, toolCallId: string) => ({ type: 'tool-call' as const, toolCallId, toolName: READ_ELEMENT_TOOL, input: JSON.stringify({ id }) })
     const model = new MockLanguageModelV4({ doStream: [
@@ -144,6 +146,7 @@ test('the model reads an element the user added, through the MCP tools and the p
     assert.equal((results.a as { data: { zone: string } }).data.zone, 'UTC')
     assert.match(JSON.stringify(results.b), /no longer on the page/)
     assert.match(JSON.stringify(results.c), /No element with the id/)
+    assert.ok(onPage.isConnected)
     // An MCP server may not take the tools' id.
     const taken = createBrowserAdapter({ provider: { id: 'test', name: 'Test', description: '', defaultValues: {}, createModel: () => model },
       values: {}, servers: [{ id: 'page', name: 'Page', url: url + '/api/mcp' }], systemPrompt: '', maxSteps: 1, onError: () => {}, pageElements: registry })
