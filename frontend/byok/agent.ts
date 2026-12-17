@@ -383,15 +383,8 @@ export function createBrowserAdapter(options: {
           onPart: part => trace.record(part), onAnswerStep: () => trace.answerNext(),
         })
         // The answer as the chat shows it: its text and tool calls so far, each call with its result once it has one.
-        for (;;) {
-          const step = await loop.next()
-          if (step.done) {
-            if (step.value.outcome !== 'answered') {
-              outcome = step.value.outcome
-              options.onError({ reason: outcome }, answer)
-            }
-            break
-          }
+        let step = await loop.next()
+        for (; !step.done; step = await loop.next()) {
           const event = step.value
           if (event.type === 'text-delta') {
             const last = content.at(-1)
@@ -408,6 +401,10 @@ export function createBrowserAdapter(options: {
               isError: event.type === 'tool-error' }
           }
           yield { content: [...content] }
+        }
+        if (step.value.outcome !== 'answered') {
+          outcome = step.value.outcome
+          options.onError({ reason: outcome }, answer)
         }
       } catch (error) {
         if (!abortSignal.aborted) {
