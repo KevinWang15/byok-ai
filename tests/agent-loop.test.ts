@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { MockLanguageModelV4 } from 'ai/test'
 import { APICallError, jsonSchema, Output, simulateReadableStream, tool } from 'ai'
 import type { LanguageModelV4StreamPart } from '@ai-sdk/provider'
-import { agentProblem, FINAL_STEP_INSTRUCTION, runAgentLoop, type AgentEvent, type AgentLoopOptions, type AgentLoopResult } from '../frontend/byok/agent'
+import { createApp } from '../backend/app'
+import { agentProblem, connectMcpServers, FINAL_STEP_INSTRUCTION, runAgentLoop, type AgentEvent, type AgentLoopOptions, type AgentLoopResult } from '../frontend/byok/agent'
 
 // `runAgentLoop` on its own, against a scripted model: the events it yields, how it ends, and what
 // it sends the model on the steps that must answer.
@@ -128,4 +129,29 @@ test('aborting stops the loop with a throw', async () => {
   const model = new MockLanguageModelV4({ doStream: [calls('slow'), says('late answer')] })
   await assert.rejects(run({ model, tools: { slow }, maxSteps: 3, abortSignal: controller.signal }))
   assert.equal(model.doStreamCalls.length, 1)
+})
+
+test('connectMcpServers lists each server\'s tools under their names, leaves out an optional one out of reach, and closes', async () => {
+  const app = await createApp()
+  const url = await app.listen({ host: '127.0.0.1', port: 0 })
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { href: url } } })
+  try {
+    const given: unknown[] = []
+    const values = { apiKey: 'sk-user' }
+    const mcp = await connectMcpServers([
+      { id: 'docs', name: 'Docs', url: url + '/api/mcp' },
+      { id: 'gateway', name: 'Gateway', url: '/api/mcp', prefixTools: false, headers: v => { given.push(v); return {} } },
+      { id: 'down', name: 'Down', url: 'http://127.0.0.1:1/mcp', optional: true },
+    ], { values, abortSignal: new AbortController().signal })
+    assert.ok('docs__get_current_time' in mcp.tools)
+    assert.ok('get_current_time' in mcp.tools, 'relative URLs resolve against the page; own names kept')
+    assert.deepEqual(given, [values])
+    assert.ok(!Object.keys(mcp.tools).some(name => name.startsWith('down')))
+    const result = await mcp.tools.get_current_time.execute!({ timezone: 'UTC' }, { toolCallId: 't', messages: [], context: {} })
+    assert.match(JSON.stringify(result), /\d{1,2}:\d{2}/)
+    await mcp.close()
+
+    await assert.rejects(connectMcpServers([{ id: 'down', name: 'Down', url: 'http://127.0.0.1:1/mcp' }], { values, abortSignal: new AbortController().signal }))
+    await assert.rejects(connectMcpServers([{ id: 'bad id', name: 'Bad', url: url + '/api/mcp' }], { values, abortSignal: new AbortController().signal }), /MCP IDs/)
+  } finally { await app.close() }
 })

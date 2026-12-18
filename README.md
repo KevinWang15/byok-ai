@@ -38,7 +38,7 @@ The package has three more entries, for code that runs the assistant's parts wit
 
 | Import | Holds |
 | --- | --- |
-| `@kevinwang15/byok-ai/agent` | The agent loop without React: `runAgentLoop` and `agentProblem` (see Tools), `createBrowserAdapter`, `answerComponentInstructions`, `memoryConversationFiles` (a workspace kept in memory), the limits and the types. For a job in the page that answers without a chat, a worker, or Node (evaluations, tests). Outside a page, give MCP servers absolute URLs. |
+| `@kevinwang15/byok-ai/agent` | The agent loop without React: `runAgentLoop`, `agentProblem` and `connectMcpServers` (see Tools), `createBrowserAdapter`, `answerComponentInstructions`, `memoryConversationFiles` (a workspace kept in memory), the limits and the types. For a job in the page that answers without a chat, a worker, or Node (evaluations, tests). Outside a page, give MCP servers absolute URLs. |
 | `@kevinwang15/byok-ai/connection` | The saved provider connection, to read, follow and save without loading React or the agent: `loadConnection(key)`, `subscribeConnection(key, listener)`, `saveConnection(key, connection)` (undefined disconnects; assistants with that key follow it, in this tab and others; false if the browser didn't keep it), `sameConnection(a, b)` and `defaultConnectionKey(storageKey)`. |
 | `@kevinwang15/byok-ai/script-engine` | `inProcessScriptRunner`, which runs workspace scripts in the calling thread, for Node, where there are no workers. Pass it as `workspace.run` to `createBrowserAdapter`. The engine is bundled into this entry alone. A run ends at the time limit, but Stop can't end it sooner. |
 
@@ -159,6 +159,8 @@ On the last step, or once `maxToolCalls` is spent, tools are disabled and the mo
 ### The agent loop on its own
 
 `runAgentLoop` (from `@kevinwang15/byok-ai/agent`) is that loop without a chat, MCP discovery or a conversation: give it a model, messages, tools and limits, and it runs the same steps, final-step instruction (when it has tools) and empty-answer retry as the assistant. It yields `AgentEvent`s as they happen (`text-delta`, `tool-call`, `tool-result`, and `tool-error` with the tool's error as thrown) and returns an `AgentLoopResult`: `outcome` (`answered`, `length`, `steps` or `empty`), `text` (what it wrote after its last tool call), `usage` summed over every model call, and `output` when given an AI SDK `Output` (no retry then: the answer is the value). It throws when the provider fails, `abortSignal` aborts, or the answer doesn't fit `output`; `agentProblem(error, { provider, values })` turns a provider failure into the problem the assistant shows (`connectionLost`, or `failed` with the provider's sanitized status, code and detail). `onPart` sees each part of the model's stream and `onAnswerStep` each step that must answer, for tracing. `createBrowserAdapter` runs on it.
+
+`connectMcpServers(servers, { values, abortSignal })` connects to MCP servers as an answer does (headers, the 60-second limit, `prefixTools`, `optional`) and returns their `tools`, for `runAgentLoop` or a subset of them, and `close()`, to call when the run has ended.
 
 ```ts
 import { runAgentLoop } from '@kevinwang15/byok-ai/agent'

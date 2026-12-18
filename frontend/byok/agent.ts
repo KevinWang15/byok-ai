@@ -293,6 +293,57 @@ export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<A
   return { outcome, text: answer, ...(options.output && { output }), usage }
 }
 
+/** Tools of MCP servers, connected for one run (`connectMcpServers`). */
+export interface McpConnection {
+  /** Each server's tools: `serverId__toolName`, or the server's own names with `prefixTools: false`. */
+  tools: ToolSet
+  /** Closes the connections; the tools can't be called after. */
+  close: () => Promise<void>
+}
+
+/**
+ * Connects to `servers` and lists their tools, as an answer does: each request with the server's
+ * headers (given `values`, the provider's), ending after 60 seconds or when `abortSignal` aborts,
+ * which also stops the tools' calls. A server marked `optional` that can't be reached is left out;
+ * any other failure, or two tools of one name, throws, with every connection closed.
+ */
+export async function connectMcpServers(servers: McpServerConfig[], options: { values: ProviderValues; abortSignal: AbortSignal }): Promise<McpConnection> {
+  const { abortSignal } = options
+  const clients: MCPClient[] = []
+  const close = async () => { await Promise.allSettled(clients.map(client => client.close())) }
+  const tools: ToolSet = {}
+  try {
+    for (const server of servers) {
+      abortSignal.throwIfAborted()
+      if (!/^[a-zA-Z0-9_-]+$/.test(server.id)) throw new Error('MCP IDs must contain only letters, numbers, underscores or hyphens.')
+      let discovered: Awaited<ReturnType<MCPClient['tools']>>
+      try {
+        const client = await createMCPClient({ transport: {
+          type: 'http', url: new URL(server.url, window.location.href).href,
+          fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([abortSignal, AbortSignal.timeout(60_000), ...(init?.signal ? [init.signal] : [])]) }),
+          headers: typeof server.headers === 'function' ? await server.headers(options.values) : server.headers,
+        } })
+        clients.push(client)
+        abortSignal.throwIfAborted()
+        discovered = await client.tools()
+      } catch (error) {
+        // An optional server out of reach is left out of this run, which goes on without it.
+        if (!server.optional || abortSignal.aborted) throw error
+        continue
+      }
+      for (const [name, tool] of Object.entries(discovered)) {
+        const key = server.prefixTools === false ? name : server.id + '__' + name
+        if (tools[key]) throw new Error('Duplicate MCP tool: ' + key)
+        tools[key] = tool
+      }
+    }
+  } catch (error) {
+    await close()
+    throw error
+  }
+  return { tools, close }
+}
+
 export function createBrowserAdapter(options: {
   provider: ProviderPreset; values: ProviderValues; servers: McpServerConfig[]
   // The page's tools, read when a run starts and again by each call, so a call runs the latest definition.
@@ -317,9 +368,9 @@ export function createBrowserAdapter(options: {
       options.onError(undefined)
       const trace = traceRecorder({ provider: options.provider.id, system: options.systemPrompt })
       let outcome: AnswerOutcome = 'answered'
-      const clients: MCPClient[] = []
+      let mcp: McpConnection | undefined
       const content: ThreadAssistantMessagePart[] = []
-      const close = () => { for (const client of clients) void client.close().catch(() => {}) }
+      const close = () => { void mcp?.close() }
       abortSignal.addEventListener('abort', close, { once: true })
       try {
         abortSignal.throwIfAborted()
@@ -333,33 +384,15 @@ export function createBrowserAdapter(options: {
             return current(input as never, callOptions)
           } } as typeof tool
         }
-        const mcpTools = new Set<string>()
         for (const server of options.servers) {
-          abortSignal.throwIfAborted()
-          if (!/^[a-zA-Z0-9_-]+$/.test(server.id)) throw new Error('MCP IDs must contain only letters, numbers, underscores or hyphens.')
           if (options.workspace && server.id === WORKSPACE_ID) throw new Error(`The MCP id "${WORKSPACE_ID}" is taken by the workspace tools.`)
           if (options.pageElements && server.id === PAGE_CONTEXT_ID) throw new Error(`The MCP id "${PAGE_CONTEXT_ID}" is taken by the page context tools.`)
-          let discovered: Awaited<ReturnType<MCPClient['tools']>>
-          try {
-            const client = await createMCPClient({ transport: {
-              type: 'http', url: new URL(server.url, window.location.href).href,
-              fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([abortSignal, AbortSignal.timeout(60_000), ...(init?.signal ? [init.signal] : [])]) }),
-              headers: typeof server.headers === 'function' ? await server.headers(options.values) : server.headers,
-            } })
-            clients.push(client)
-            abortSignal.throwIfAborted()
-            discovered = await client.tools()
-          } catch (error) {
-            // An optional server out of reach is left out of this answer, which goes on without it.
-            if (!server.optional || abortSignal.aborted) throw error
-            continue
-          }
-          for (const [name, tool] of Object.entries(discovered)) {
-            const key = server.prefixTools === false ? name : server.id + '__' + name
-            if (tools[key]) throw new Error('Duplicate MCP tool: ' + key)
-            tools[key] = tool
-            mcpTools.add(key)
-          }
+        }
+        mcp = await connectMcpServers(options.servers, { values: options.values, abortSignal })
+        const mcpTools = new Set(Object.keys(mcp.tools))
+        for (const [name, tool] of Object.entries(mcp.tools)) {
+          if (tools[name]) throw new Error('Duplicate MCP tool: ' + name)
+          tools[name] = tool
         }
         if (options.workspace) {
           const { open, run } = options.workspace
@@ -416,7 +449,7 @@ export function createBrowserAdapter(options: {
         }
       } finally {
         abortSignal.removeEventListener('abort', close)
-        await Promise.allSettled(clients.map(client => client.close()))
+        await mcp?.close()
         const { onAnswer } = options
         if (onAnswer) {
           const ended = trace.finish(abortSignal.aborted ? 'cancelled' : outcome)
