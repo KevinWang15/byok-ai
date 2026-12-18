@@ -1,5 +1,5 @@
 import { APICallError, RetryError, streamText, stepCountIs, ToolChoiceViolationError, type LanguageModel, type ModelMessage, type Output, type TextStreamPart, type ToolSet, type UserContent } from 'ai'
-import { createMCPClient, type MCPClient } from '@ai-sdk/mcp'
+import { createMCPClient, type CallToolResult, type MCPClient } from '@ai-sdk/mcp'
 import type { ChatModelAdapter, ThreadMessage, ThreadAssistantMessagePart } from '@assistant-ui/react'
 import type { McpServerConfig, ProviderPreset, ProviderValues } from './types'
 import type { AskAIProblem } from './text'
@@ -297,6 +297,11 @@ export async function* runAgentLoop(options: AgentLoopOptions): AsyncGenerator<A
 export interface McpConnection {
   /** Each server's tools: `serverId__toolName`, or the server's own names with `prefixTools: false`. */
   tools: ToolSet
+  /**
+   * Calls one of `tools` by its name there, outside a run: the server's result as MCP gives it
+   * (`content`, and `isError` when the tool failed). `signal` stops this call alone.
+   */
+  call: (name: string, input: Record<string, unknown>, options?: { signal?: AbortSignal }) => Promise<CallToolResult>
   /** Closes the connections; the tools can't be called after. */
   close: () => Promise<void>
 }
@@ -312,13 +317,16 @@ export async function connectMcpServers(servers: McpServerConfig[], options: { v
   const clients: MCPClient[] = []
   const close = async () => { await Promise.allSettled(clients.map(client => client.close())) }
   const tools: ToolSet = {}
+  // Each tool's server, and its name there.
+  const owners = new Map<string, { client: MCPClient; name: string }>()
   try {
     for (const server of servers) {
       abortSignal.throwIfAborted()
       if (!/^[a-zA-Z0-9_-]+$/.test(server.id)) throw new Error('MCP IDs must contain only letters, numbers, underscores or hyphens.')
       let discovered: Awaited<ReturnType<MCPClient['tools']>>
+      let client: MCPClient
       try {
-        const client = await createMCPClient({ transport: {
+        client = await createMCPClient({ transport: {
           type: 'http', url: new URL(server.url, window.location.href).href,
           fetch: (input, init) => fetch(input, { ...init, signal: AbortSignal.any([abortSignal, AbortSignal.timeout(60_000), ...(init?.signal ? [init.signal] : [])]) }),
           headers: typeof server.headers === 'function' ? await server.headers(options.values) : server.headers,
@@ -335,13 +343,19 @@ export async function connectMcpServers(servers: McpServerConfig[], options: { v
         const key = server.prefixTools === false ? name : server.id + '__' + name
         if (tools[key]) throw new Error('Duplicate MCP tool: ' + key)
         tools[key] = tool
+        owners.set(key, { client, name })
       }
     }
   } catch (error) {
     await close()
     throw error
   }
-  return { tools, close }
+  const call: McpConnection['call'] = (name, input, callOptions) => {
+    const owner = owners.get(name)
+    if (!owner) return Promise.reject(new Error(`No MCP tool named "${name}".`))
+    return owner.client.callTool({ name: owner.name, arguments: input, options: { signal: callOptions?.signal } })
+  }
+  return { tools, call, close }
 }
 
 export function createBrowserAdapter(options: {

@@ -3,6 +3,7 @@
 // servers resolve relative URLs against `window.location`, so outside a page give absolute ones.
 export { agentProblem, connectMcpServers, createBrowserAdapter, runAgentLoop } from '../agent'
 export type { AgentEvent, AgentLoopOptions, AgentLoopResult, McpConnection } from '../agent'
+export type { CallToolResult as McpCallResult } from '@ai-sdk/mcp'
 export type { AskAIProblem } from '../text'
 export { answerComponentInstructions } from '../answer-components'
 export { memoryConversationFiles, WORKSPACE_LIMITS } from '../conversation-files'

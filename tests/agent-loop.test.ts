@@ -149,6 +149,11 @@ test('connectMcpServers lists each server\'s tools under their names, leaves out
     assert.ok(!Object.keys(mcp.tools).some(name => name.startsWith('down')))
     const result = await mcp.tools.get_current_time.execute!({ timezone: 'UTC' }, { toolCallId: 't', messages: [], context: {} })
     assert.match(JSON.stringify(result), /\d{1,2}:\d{2}/)
+    // Called directly, by its name in tools, outside a run.
+    const direct = await mcp.call('docs__get_current_time', { timezone: 'UTC' })
+    assert.equal(direct.isError ?? false, false)
+    assert.match(JSON.stringify(direct.content), /\d{1,2}:\d{2}/)
+    await assert.rejects(mcp.call('docs__nothing', {}), /No MCP tool named "docs__nothing"/)
     await mcp.close()
 
     await assert.rejects(connectMcpServers([{ id: 'down', name: 'Down', url: 'http://127.0.0.1:1/mcp' }], { values, abortSignal: new AbortController().signal }))
